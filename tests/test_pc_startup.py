@@ -228,8 +228,10 @@ class UploadedFilesStartupTests(unittest.TestCase):
             api.c.close()
             calls = []
             def reply(req):
-                self.assertEqual(req.url.path, "/api/pc/uploads/complete")
                 self.assertTrue(req.headers["x-pc-mac"])
+                if req.url.path == "/api/pc/uploads/reserve":
+                    return httpx.Response(200,json={"ok":True,"destination":json.loads(req.content)["destination"]})
+                self.assertEqual(req.url.path, "/api/pc/uploads/complete")
                 calls.append((json.loads(req.content), req.headers["x-pc-ctr"]))
                 if len(calls) == 1:
                     raise httpx.ReadError("response lost", request=req)
@@ -350,7 +352,7 @@ class UploadedFilesStartupTests(unittest.TestCase):
         self.assertNotIn("self.up_folder_box", source)
         self.assertNotIn("self.up_folder.get()", source)
         self.assertNotIn("def _up_new_folder(", source)
-        self.assertIn('import_uploaded(root,item,item["folder"],progress=progress)', source)
+        self.assertIn('import_uploaded(root,item,item["folder"],progress=progress,', source)
         self.assertIn("self.up_groups", source)
         self.assertIn("self.up_headers", source)
 

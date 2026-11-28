@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.22"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.23"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -658,7 +658,8 @@ def decode_upload_preview(raw):
         return im.convert("RGB")
 
 
-def import_uploaded(root: Path, item: dict, destination_folder: str = "", progress=None) -> str:
+def import_uploaded(root: Path, item: dict, destination_folder: str = "", progress=None,
+                    reserve=None, fixed_destination=None) -> str:
     """Без перезаписи импортировать подтверждённую сервером копию из Restored.
 
     Копируем в .tmp внутри папки назначения с одновременным вычислением SHA-256,
@@ -752,21 +753,25 @@ def import_uploaded(root: Path, item: dict, destination_folder: str = "", progre
         for index in range(1, 100):
             finalname = name if index == 1 else f"{stem} ({index}){ext}"
             candidate = parent / finalname
+            relative = "/".join(names + [finalname])
+            if fixed_destination is not None and relative != fixed_destination:
+                continue
             try:
-                # На NTFS и POSIX link создаёт запись исключительно если её нет.
-                # Это исключает перезапись существующих фото даже при гонке.
+                st = candidate.lstat()
+            except FileNotFoundError:
+                # The durable server exclusion and local journal must exist
+                # BEFORE the first visible gallery filename can be created.
+                if reserve:
+                    reserve(relative, False)
                 os.link(temp, candidate)
-                return "/".join(names + [finalname])
-            except FileExistsError:
-                # Если ACK потерялся, при повторе распознаём уже импортированный
-                # файл с совпадающими размером и SHA-256.
-                try:
-                    st = candidate.lstat()
-                    if (stat.S_ISREG(st.st_mode) and not getattr(st, "st_file_attributes", 0) & 0x400
-                            and st.st_size == size and restore_digest(candidate) == digest):
-                        return "/".join(names + [finalname])
-                except OSError:
-                    pass
+                return relative
+            if (stat.S_ISREG(st.st_mode) and not getattr(st, "st_file_attributes", 0) & 0x400
+                    and st.st_nlink == 1 and st.st_size == size and restore_digest(candidate) == digest):
+                if reserve:
+                    reserve(relative, True)
+                return relative
+            if fixed_destination is not None:
+                raise FileExistsError("зарегистрированный путь занят другим файлом")
         raise FileExistsError("слишком много файлов с одинаковым именем")
     finally:
         if temp is not None:
@@ -805,7 +810,7 @@ def upload_stamp(path):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_nlink)
 
 
-def prepare_upload(cfg, item, destination=None, progress=None, approved=None):
+def prepare_upload(cfg, item, destination=None, progress=None, approved=None, api=None):
     """Prepare a durable transfer. Only replays need local full-file rechecks."""
     if approved is None:
         approved = {i["id"]:(i,dst) for i,dst in upload_journal(cfg)}
@@ -822,20 +827,34 @@ def prepare_upload(cfg, item, destination=None, progress=None, approved=None):
         source_stamp = upload_stamp(src)
     except FileNotFoundError:
         src, source_stamp = None, None
-    if destination is None:
+    def reserve_path(path, reuse):
+        if api is None:
+            raise ServerError("для переноса требуется соединение с сервером")
+        response = api.call("POST","/api/pc/uploads/reserve",
+                            {"id":item["id"],"sha":item["sha"],"destination":path,"reuse":reuse})
+        if response.status_code != 200 or not response.json().get("ok") or response.json().get("destination") != path:
+            raise ServerError(_err(response))
+        upload_journal(cfg,item,path)
+
+    dst = None
+    if destination is not None:
+        try:
+            dst = restore_path(root,destination)
+        except FileNotFoundError:
+            pass  # interrupted after reservation, before the exclusive link
+    if dst is None:
         if src is None:
             raise FileNotFoundError("временная копия отсутствует")
         if saved is None:
             upload_journal(cfg,item)
-        destination = import_uploaded(root,item,item["folder"],progress=progress)
+        destination = import_uploaded(root,item,item["folder"],progress=progress,
+                                      reserve=reserve_path,fixed_destination=destination)
         if upload_stamp(restore_path(root,item["staged"],restored=True)) != source_stamp:
             raise ValueError("временная копия изменилась при переносе")
-        upload_journal(cfg,item,destination)
         dst = restore_path(root,destination)
         destination_stamp = upload_stamp(dst)
     else:
         # A persisted receipt can bypass the server's SHA check on a replay.
-        dst = restore_path(root,destination)
         destination_stamp = upload_stamp(dst)
         if (destination_stamp[2] != item["size"] or restore_digest(dst) != item["sha"]
                 or upload_stamp(dst) != destination_stamp):
@@ -843,6 +862,7 @@ def prepare_upload(cfg, item, destination=None, progress=None, approved=None):
         if src is not None and (source_stamp[2] != item["size"]
                 or restore_digest(src) != item["sha"] or upload_stamp(src) != source_stamp):
             raise ValueError("временная копия изменилась; не удаляем")
+        reserve_path(destination, True)
     if destination_stamp[2] != item["size"]:
         raise ValueError("размер файла в галерее изменился")
     return item, destination, source_stamp, destination_stamp
@@ -873,7 +893,7 @@ def finish_upload(cfg, prepared):
 
 def resume_upload(cfg, api, item, destination=None):
     with _upload_move_lock:
-        prepared = prepare_upload(cfg,item,destination)
+        prepared = prepare_upload(cfg,item,destination,api=api)
         item, destination = prepared[:2]
         response = api.call("POST","/api/pc/uploads/complete",
                             {"id":item["id"],"destination":destination})
@@ -904,7 +924,7 @@ def move_upload_batch(cfg, api, items, progress=lambda *args: None):
             try:
                 progress("Копирование и SHA-256",item,0)
                 prepared.append(prepare_upload(cfg,item,progress=lambda n,i=item: progress("Копирование и SHA-256",i,n),
-                                               approved=approved))
+                                               approved=approved,api=api))
                 progress("Копия подготовлена",item,item["size"])
             except Exception as exc:
                 log.exception("подготовка переноса %s",item["name"])
@@ -1466,7 +1486,7 @@ class App:
             try:
                 if not self.busy:
                     retry_approved_uploads(self.cfg,self.api)
-                r = self.api.call("GET", "/api/pc/uploads")
+                r = self.api.call("GET", "/api/pc/uploads?protocol=2")
                 if r.status_code != 200:
                     raise ServerError(_err(r))
                 d = r.json()
@@ -1709,7 +1729,7 @@ class App:
                  "Отменить это действие после удаления нельзя."
         ):
             return
-        entries = [{"id":item["id"], "sha":item["sha"]} for item in items]
+        entries = [{"id":item["id"], "sha":item["sha"], "delete_at":item.get("delete_at")} for item in items]
         self.busy = True
         self.b_up_delete.state(["disabled"])
         self.b_up_move.state(["disabled"])

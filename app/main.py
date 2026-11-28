@@ -1148,7 +1148,8 @@ async def unhide_photos(request: Request, s: Session = Depends(require_user)):
         if admin:
             uploads = [p.id[7:] for p in ps if p.id.startswith("upload:")]
             if uploads:
-                pending_catalogue.mark(uploads, s.user, False)
+                with upload_queue.mu:
+                    pending_catalogue.mark(uploads, s.user, False)
             db.marks_delete(paths)                    # админ вернул в галерею — удалять уже не нужно
             _marks = db.marks_load()
 
@@ -1225,7 +1226,12 @@ async def require_pc(request: Request) -> dict:
     cl = request.headers.get("content-length")
     if cl and (not cl.isdigit() or int(cl) > 512 * 1024):
         raise HTTPException(413)
-    body = await request.body()
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) > 512 * 1024 - len(body):
+            raise HTTPException(413)
+        body.extend(chunk)
+    body = bytes(body)
     q = request.scope.get("query_string", b"").decode("latin-1")
     h = request.headers
     try:
@@ -1351,7 +1357,9 @@ async def pc_changes(request: Request, _: dict = Depends(require_pc)):
 # ---------------------------------------------------------------- импорт полученных с сайта медиа в архив ПК
 
 @app.get("/api/pc/uploads")
-async def pc_uploads(_: dict = Depends(require_pc)):
+async def pc_uploads(request: Request, _: dict = Depends(require_pc)):
+    if request.query_params.get("protocol") != "2":
+        raise HTTPException(409, "обновите клиент ПК перед переносом загрузок")
     items = await _refresh_pending_catalogue()
     _queue_upload_previews(items)
     marks = await run_in_threadpool(pending_catalogue.marks)
@@ -1359,6 +1367,55 @@ async def pc_uploads(_: dict = Depends(require_pc)):
         "items": [dict(i, **marks.get(i["id"], {})) for i in items],
         "folders": sorted(f for f in library._folders if f),
     }))
+
+
+@app.post("/api/pc/uploads/reserve")
+async def pc_upload_reserve(request: Request, _: dict = Depends(require_pc)):
+    body = _pc_json(request)
+    ident, sha, destination = body.get("id"), body.get("sha"), body.get("destination")
+    reuse = body.get("reuse", False)
+    if (not isinstance(ident,str) or not re.fullmatch(r"[0-9a-f]{32}",ident)
+            or not isinstance(sha,str) or not re.fullmatch(r"[0-9a-f]{64}",sha)
+            or not isinstance(destination,str) or type(reuse) is not bool):
+        raise HTTPException(400)
+    def reserve():
+        with upload_queue.mu:
+            receipt = pending_catalogue.receipt(ident)
+            if receipt is not None:
+                pending_catalogue.reserve(ident,sha,destination)
+                return
+            item = upload_queue.get(ident)
+            if not item or item["state"] != "ready" or item["sha"] != sha:
+                raise ValueError("загрузка отсутствует или изменилась")
+            folder, _, filename = destination.rpartition("/")
+            destination_folder(folder)
+            media_name(filename)
+            stem, ext = Path(item["name"]).stem, Path(item["name"]).suffix
+            if (folder != item["folder"] or
+                    (filename != item["name"] and not re.fullmatch(
+                        re.escape(stem) + r" \((?:[2-9]|[1-9][0-9])\)" + re.escape(ext), filename))):
+                raise ValueError("путь не соответствует загрузке")
+            previous = pending_catalogue.reservation(ident)
+            if previous is None:
+                # A pre-existing indexed original may be reused, but must never
+                # be hidden as if it were a newly copied upload.
+                stamp = storage.file_stamp(destination)
+                if stamp is not None and not reuse:
+                    raise ValueError("путь уже занят")
+                if reuse and (stamp is None or stamp[0] != item["size"]):
+                    raise ValueError("существующий файл изменился")
+                known = _by_rel(destination) if reuse else None
+                exclude = not (known and known.size == stamp[0] and int(known.mtime) == int(stamp[1]))
+            else:
+                exclude = bool(previous[2])
+            if not pending_catalogue.get(ident):
+                pending_catalogue.remember([item])
+            pending_catalogue.reserve(ident,sha,destination,exclude)
+    try:
+        await on_pc(reserve, timeout=60)
+    except (ValueError,OSError) as exc:
+        raise HTTPException(409,str(exc)) from None
+    return no_store(JSONResponse({"ok":True,"destination":destination}))
 
 
 @app.post("/api/pc/uploads/discard")
@@ -1369,20 +1426,34 @@ async def pc_upload_discard(request: Request, _: dict = Depends(require_pc)):
     if not isinstance(entries, list) or not 0 < len(entries) <= 200:
         raise HTTPException(400, "укажите от 1 до 200 выбранных файлов")
     if any(not isinstance(it, dict) or not isinstance(it.get("id"), str)
-           or not isinstance(it.get("sha"), str) for it in entries):
-        raise HTTPException(400, "неверный список файлов")
+           or not isinstance(it.get("sha"), str) or "delete_at" not in it
+           or (it["delete_at"] is not None and type(it["delete_at"]) not in (int,float))
+           for it in entries):
+        raise HTTPException(400, "обновите клиент ПК: требуется актуальная пометка удаления")
     ids = [it["id"] for it in entries]
     if len(set(ids)) != len(ids):
         raise HTTPException(400, "повторяющиеся идентификаторы")
+    def discard(item):
+        # The web mark endpoint takes the same lock. An unmark committed
+        # before this operation must prevent deletion, including an old
+        # selection after unmark/re-mark of the same version.
+        with upload_queue.mu:
+            ident, sha = item["id"], item["sha"]
+            current = pending_catalogue.get(ident)
+            if not current or current["sha"] != sha:
+                raise ValueError("загрузка изменилась или отсутствует")
+            mark = pending_catalogue.marks().get(ident)
+            if (mark["delete_at"] if mark else None) != item["delete_at"]:
+                raise ValueError("пометка изменилась; обновите список")
+            if pending_catalogue.reservation(ident) or pending_catalogue.receipt(ident):
+                raise ValueError("перенос уже начат; сначала завершите его")
+            upload_queue.discard(ident, sha)
+            pending_catalogue.drop(ident)
     deleted, failures = [], []
     for item in entries:
         try:
-            await on_pc(upload_queue.discard, item["id"], item["sha"], timeout=60)
+            await on_pc(discard, item, timeout=60)
             deleted.append(item["id"])
-            try:
-                await run_in_threadpool(pending_catalogue.drop, item["id"])
-            except Exception:
-                log.exception("не удалось удалить временный эскиз")
         except (ValueError, OSError, ConnectionError, TimeoutError) as exc:
             failures.append({"id":item["id"], "reason":str(exc)[:160]})
     if deleted:
@@ -1425,6 +1496,10 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
 
+        reserved = await run_in_threadpool(pending_catalogue.reservation, ident)
+        if not reserved or reserved[:2] != (item["sha"],destination):
+            raise HTTPException(409,"сначала зарегистрируйте путь переноса; обновите клиент ПК")
+
         def confirm():
             # Нельзя доверять одному ACK ПК: читаем получившийся оригинал
             # из доступной только на чтение шары и сверяем SHA-256.
@@ -1452,6 +1527,9 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
                     pending_catalogue.remember([current])
                 if ident in pending_catalogue.marks():
                     raise ValueError("снимите пометку на удаление перед переносом")
+                current_reservation = pending_catalogue.reservation(ident)
+                if not current_reservation or current_reservation[:2] != (item["sha"],destination):
+                    raise ValueError("регистрация переноса изменилась")
                 pending_catalogue.commit_verified(ident, item["sha"], destination, total, int(stamp[1]))
                 # A crash or SMB error here cannot lose the server receipt.
                 if current:
@@ -1756,7 +1834,10 @@ async def upload_marks(request: Request, s: Session = Depends(require_admin)):
         pairs = {i["id"]: i["live"] for i in _decorate_pending(items)}
         target = {i[7:] for i in ids}
         target.update(pairs[i][7:] for i in list(target) if pairs.get(i, "").startswith("upload:"))
-        await run_in_threadpool(pending_catalogue.mark, sorted(target), s.user, on)
+        def mark():
+            with upload_queue.mu:
+                pending_catalogue.mark(sorted(target), s.user, on)
+        await run_in_threadpool(mark)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
     audit("upload_delete_mark" if on else "upload_delete_unmark", s.user, ip_of(request),
@@ -2029,7 +2110,11 @@ def _promote_upload_details(ident, sha, key):
 
 
 def _finish_upload_imports(photos):
-    # Before publishing: only confirmed transfers, matched against the scanned destination.
+    # Take the exclusion snapshot AFTER walking the filesystem: the client
+    # commits a reservation before publishing a filename. A concurrent ACK
+    # may defer visibility to the next scan, but cannot expose it early.
+    reserved = pending_catalogue.reserved_paths()
+    photos[:] = [p for p in photos if reserved.get(p.rel.casefold()) is not False]
     rows = db.run("""SELECT i.id,i.sha,i.destination,i.size,i.mtime,i.created
         FROM upload_imports i JOIN upload_receipts r
         ON i.id=r.id AND i.sha=r.sha AND i.destination=r.destination AND i.mtime=r.mtime""")
@@ -2068,6 +2153,8 @@ def _finish_upload_imports(photos):
                 mine.reload()
         except Exception:
             log.exception("не удалось завершить перенос эскиза %s", ident)
+            if reserved.get(destination.casefold()) is True:
+                photos[:] = [entry for entry in photos if entry is not p]
 
 
 _upload_warm_queue = {}

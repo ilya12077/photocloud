@@ -89,6 +89,47 @@ class PendingCatalogue:
         self.db.run("""UPDATE upload_catalogue SET taken=?,info=?
             WHERE id=? AND sha=?""", (taken,json.dumps(info,ensure_ascii=False),ident,sha))
 
+    def reservation(self, ident):
+        rows = self.db.run("SELECT sha,destination,exclude FROM upload_reservations WHERE id=?", (ident,))
+        return rows[0] if rows else None
+
+    def reserved_paths(self):
+        return {key: bool(confirmed) for key, confirmed in self.db.run("""
+            SELECT q.path_key, r.id IS NOT NULL FROM upload_reservations q
+            LEFT JOIN upload_receipts r ON r.id=q.id AND r.sha=q.sha AND r.destination=q.destination
+            WHERE q.exclude=1""")}
+
+    def reserve(self, ident, sha, destination, exclude=True):
+        """Durable exclusion is committed before the client creates a gallery filename."""
+        with self.db.mu:
+            con = self.db.con
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                receipt = con.execute("SELECT sha,destination FROM upload_receipts WHERE id=?", (ident,)).fetchone()
+                if receipt:
+                    if receipt != (sha,destination):
+                        raise ValueError("загрузка уже перенесена")
+                else:
+                    current = con.execute("SELECT sha FROM upload_catalogue WHERE id=?", (ident,)).fetchone()
+                    if current != (sha,):
+                        raise ValueError("загрузка отсутствует или изменилась")
+                    if con.execute("SELECT 1 FROM upload_delete_marks WHERE id=? AND sha=?", (ident,sha)).fetchone():
+                        raise ValueError("снимите пометку на удаление перед переносом")
+                    previous = con.execute("SELECT sha,destination FROM upload_reservations WHERE id=?", (ident,)).fetchone()
+                    if previous and previous != (sha,destination):
+                        raise ValueError("для загрузки уже зарегистрирован другой путь")
+                    key = destination.casefold()
+                    conflict = con.execute("SELECT id FROM upload_reservations WHERE path_key=?", (key,)).fetchone()
+                    if conflict and conflict[0] != ident:
+                        raise ValueError("путь занят другой загрузкой")
+                    if not previous:
+                        con.execute("INSERT INTO upload_reservations VALUES(?,?,?,?,?)",
+                                    (ident,sha,destination,key,int(exclude)))
+                con.execute("COMMIT")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
+
     def receipt(self, ident):
         rows = self.db.run("SELECT destination FROM upload_receipts WHERE id=?", (ident,))
         return rows[0][0] if rows else None
@@ -159,6 +200,7 @@ class PendingCatalogue:
                 con.execute("DELETE FROM upload_previews WHERE id=? AND sha=?", (ident,sha))
                 con.execute("DELETE FROM upload_import_details WHERE id=? AND sha=?", (ident,sha))
                 con.execute("DELETE FROM upload_imports WHERE id=? AND sha=?", (ident,sha))
+                con.execute("DELETE FROM upload_reservations WHERE id=? AND sha=? AND destination=?", (ident,sha,destination))
                 con.execute("COMMIT")
             except BaseException:
                 con.execute("ROLLBACK")

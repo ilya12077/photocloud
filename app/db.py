@@ -97,6 +97,9 @@ SCHEMA = [
         taken REAL, info TEXT)""",
     """CREATE TABLE IF NOT EXISTS upload_delete_marks (
         id TEXT PRIMARY KEY, sha TEXT NOT NULL, by TEXT NOT NULL, at REAL NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS upload_reservations (
+        id TEXT PRIMARY KEY, sha TEXT NOT NULL, destination TEXT NOT NULL,
+        path_key TEXT NOT NULL UNIQUE, exclude INTEGER NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS upload_receipts (
         id TEXT PRIMARY KEY, sha TEXT NOT NULL, destination TEXT NOT NULL, mtime INTEGER NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS upload_import_details (
