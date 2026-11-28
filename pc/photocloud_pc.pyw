@@ -794,6 +794,8 @@ def upload_journal(cfg, item=None, destination=None, remove=False):
                     ON CONFLICT(scope,id) DO UPDATE SET item=excluded.item,
                     destination=COALESCE(excluded.destination,approved.destination)""",
                     (scope,item["id"],json.dumps(item,ensure_ascii=False),destination))
+        if item is not None:
+            return []  # write-only callers do not need to rescan the journal
         return [(json.loads(raw),dst) for raw,dst in con.execute(
             "SELECT item,destination FROM approved WHERE scope=?", (scope,))]
 
@@ -803,16 +805,15 @@ def upload_stamp(path):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_nlink)
 
 
-def prepare_upload(cfg, item, destination=None, progress=None):
+def prepare_upload(cfg, item, destination=None, progress=None, approved=None):
     """Prepare a durable transfer. Only replays need local full-file rechecks."""
-    approved = {i["id"]:(i,dst) for i,dst in upload_journal(cfg)}
+    if approved is None:
+        approved = {i["id"]:(i,dst) for i,dst in upload_journal(cfg)}
     saved = approved.get(item["id"])
     if saved is not None:
         if saved[0]["sha"] != item["sha"]:
             raise ValueError("загрузка изменилась после подтверждения")
         item, destination = saved
-    else:
-        upload_journal(cfg,item)
     root = Path(cfg.root)
     if safe_rel(item["staged"]) != ["PhotoCloud-Uploads",item["id"],item["name"]]:
         raise ValueError("неверный путь временной копии")
@@ -824,6 +825,8 @@ def prepare_upload(cfg, item, destination=None, progress=None):
     if destination is None:
         if src is None:
             raise FileNotFoundError("временная копия отсутствует")
+        if saved is None:
+            upload_journal(cfg,item)
         destination = import_uploaded(root,item,item["folder"],progress=progress)
         if upload_stamp(restore_path(root,item["staged"],restored=True)) != source_stamp:
             raise ValueError("временная копия изменилась при переносе")
@@ -896,13 +899,17 @@ def move_upload_batch(cfg, api, items, progress=lambda *args: None):
     """Prepare local copies, then acknowledge the batch; errors remain per file."""
     done, failures, prepared = [], [], []
     with _upload_move_lock:
+        approved = {i["id"]:(i,dst) for i,dst in upload_journal(cfg)}
         for item in items:
             try:
                 progress("Копирование и SHA-256",item,0)
-                prepared.append(prepare_upload(cfg,item,progress=lambda n,i=item: progress("Копирование и SHA-256",i,n)))
+                prepared.append(prepare_upload(cfg,item,progress=lambda n,i=item: progress("Копирование и SHA-256",i,n),
+                                               approved=approved))
+                progress("Копия подготовлена",item,item["size"])
             except Exception as exc:
                 log.exception("подготовка переноса %s",item["name"])
                 failures.append((item,str(exc)))
+                progress("Ошибка подготовки",item,0)
         if not prepared:
             return done, failures
         progress("Подтверждение сервером",None,0)
@@ -938,9 +945,11 @@ def move_upload_batch(cfg, api, items, progress=lambda *args: None):
                 progress("Завершение переноса",item,0)
                 finish_upload(cfg,record)
                 done.append(item)
+                progress("Файл перенесён",item,0)
             except Exception as exc:
                 log.exception("завершение переноса %s",item["name"])
                 failures.append((item,str(exc)))
+                progress("Ошибка переноса",item,0)
     return done, failures
 
 
@@ -1766,28 +1775,45 @@ class App:
 
         def go():
             done, failures = [], []
-            processed_bytes = confirmed_bytes = 0
             total = len(items)
             total_bytes = sum(item["size"] for item in items)
+            sizes = {item["id"]:item["size"] for item in items}
             batches = list(upload_batches(items))
             started = time.monotonic()
             last_ui = 0.0
-            def show_progress(stage, number, item=None, copied=0, force=False):
-                nonlocal last_ui
+            last_stage = ""
+            copied, confirmed, rejected_ids = {}, set(), set()
+            def show_progress(stage, number, item=None, n=0, force=False):
+                nonlocal last_ui, last_stage
+                if item is not None:
+                    ident = item["id"]
+                    if stage in ("Копирование и SHA-256", "Копия подготовлена"):
+                        copied[ident] = max(copied.get(ident,0),n)
+                    elif stage == "Файл перенесён":
+                        confirmed.add(ident)
+                    elif stage in ("Ошибка подготовки","Ошибка переноса"):
+                        rejected_ids.add(ident)
                 now = time.monotonic()
-                if not force and now-last_ui < .2:
+                if not force and stage == last_stage and now-last_ui < .2:
                     return
-                last_ui = now
+                last_ui, last_stage = now, stage
+                confirmed_bytes = sum(sizes[i] for i in confirmed)
+                settled = confirmed | rejected_ids
+                settled_bytes = sum(sizes[i] for i in settled)
+                copied_bytes = sum(n for i,n in copied.items() if i not in settled)
                 speed = confirmed_bytes / max(now-started, .001)
-                remaining = max(0,total_bytes-processed_bytes)
+                remaining = max(0,total_bytes-settled_bytes)
                 eta = f" · осталось ≈ {int(remaining/speed)} с" if speed else ""
+                rate = f" · {human(speed)}/с{eta}" if speed else ""
                 detail = f" · {item['name']}" if item else ""
-                if item and copied:
-                    detail += f" ({human(copied)} из {human(item['size'])})"
-                text = (f"Перенесено: {len(done)} из {total} · {human(confirmed_bytes)} из {human(total_bytes)}"
-                        f" · {human(speed)}/с{eta} · ошибок: {len(failures)}\n"
+                if item and stage == "Копирование и SHA-256":
+                    detail += f" ({human(n)} из {human(item['size'])})"
+                text = (f"Перенесено: {len(confirmed)} из {total} · {human(confirmed_bytes)} из {human(total_bytes)}"
+                        f"{rate} · ошибок: {len(rejected_ids)}\n"
                         f"{stage} · пачка {number} из {len(batches)}{detail}")
-                value = 100 * processed_bytes / max(total_bytes,1)
+                # Two work phases: local preparation and server ACK/cleanup.
+                # A partially copied large file moves the bar immediately.
+                value = 100 * (2*settled_bytes+copied_bytes) / max(2*total_bytes,1)
                 self.ui(lambda t=text, v=value: (self.up_move_text.configure(text=t),self.up_move_bar.configure(value=v)))
             try:
                 for number,batch in enumerate(batches,1):
@@ -1798,8 +1824,6 @@ class App:
                         lambda stage,item,n: show_progress(stage,number,item,n,force=(item is None)))
                     done.extend(accepted)
                     failures.extend(f"{item['name']}: {why}" for item,why in rejected)
-                    confirmed_bytes += sum(item["size"] for item in accepted)
-                    processed_bytes += sum(item["size"] for item in batch)
                     show_progress("Пачка обработана",number,force=True)
             except Exception as exc:
                 log.exception("перенос загрузок")
@@ -1809,6 +1833,7 @@ class App:
                 self.b_up_move.state(["!disabled"])
                 self.b_up_delete.state(["!disabled"])
                 self.up_move_stop.state(["disabled"])
+                confirmed_bytes = sum(item["size"] for item in done)
                 self.up_move_text.configure(text=f"Перенесено: {len(done)} из {total} · {human(confirmed_bytes)} из {human(total_bytes)} · ошибок: {len(failures)}"
                     + (" · остановлено" if self._up_stop_requested else " · завершено"))
                 self.refresh_uploads()
