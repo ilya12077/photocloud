@@ -58,7 +58,10 @@ def request(op, opener, **args):
         size = source.seek(0, 2)
         source.seek(0)
         sock.settimeout(240)
-        sock.connect(os.environ["MEDIA_WORKER_SOCKET"])
+        try:
+            sock.connect(os.environ["MEDIA_WORKER_SOCKET"])
+        except OSError as exc:
+            raise ConnectionError("media worker unavailable") from exc
         _json(sock, {"op": op, "size": size, **args})
         deadline = time.monotonic() + 240
         budget = min(8 * 1024**3, size * 4 + 64 * 1024**2)

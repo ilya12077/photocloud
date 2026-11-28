@@ -156,6 +156,16 @@ async function loadOverview() {
     ['Год по папке', ix.files ? `${(ix.with_folder_year ?? 0).toLocaleString('ru')} (${Math.round((ix.with_folder_year ?? 0) / ix.files * 100)}%)` : '—'],
     ['Индекс', ix.state + (ix.error ? ` (${ix.error})` : '') + (ix.meta[1] && ix.meta[0] < ix.meta[1] ? `, даты ${ix.meta[0]}/${ix.meta[1]}` : '')],
     ['Список файлов обновлён', dt(ix.built_at)],
+    ['Очередь обработки', (() => {
+      const q = o.processing || {};
+      const names = {dates:'Даты съёмки',metadata:'Метаданные','photo-thumbnails':'Эскизы фото',
+        'video-thumbnails':'Эскизы видео','upload-media':'Загруженные',hashes:'Хеши',
+        'verify-hashes':'Проверка хешей','cache-audit':'Проверка эскизов','damage-check':'Проверка повреждений'};
+      return (names[q.active] || 'Нет активных задач') +
+        (q.waiting?.length ? ' · в очереди: ' + q.waiting.map(n => names[n] || n).join(', ') : '');
+    })()],
+    ['Не удалось создать эскизы', (o.thumbnail_failures || []).reduce((n,r)=>n+r[1],0).toLocaleString('ru')],
+    ['Последняя проверка эскизов', o.media_audit_last ? dt(o.media_audit_last) : '—'],
     ...(o.hashes ? [['Хеши файлов', hashText(o.hashes, o.hashes.unhashed, o.hashes.files)]] : []),
     ['Эскизы фото в базе', (() => {
       const v = o.pthumbs || {}; const running = v.state === 'running';

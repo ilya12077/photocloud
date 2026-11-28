@@ -1971,8 +1971,7 @@ def _save_upload_preview(ident, sha, kind, data):
     with upload_queue.mu:
         item = pending_catalogue.get(ident)
         if item and item["sha"] == sha:
-            db.run("INSERT OR REPLACE INTO upload_previews VALUES(?,?,?,?)",
-                   (ident, sha, kind, data))
+            db.upload_preview_put(ident, sha, kind, data)
 
 
 def _promote_upload_preview(ident, sha, destination, size, mtime):
@@ -2054,7 +2053,6 @@ _upload_warm_task = None
 def _queue_upload_previews(items):
     global _upload_warm_task
     scan = library.built_at
-    valid = {item["id"] for item in items}
     # Keep one entry per version and scan. A new upload is queued immediately.
     for item in items:
         ident = item["id"]
@@ -2933,6 +2931,7 @@ def _background_index_tick():
             processing.submit("dates", lambda: library.collect_deferred_dates(storage))
             processing.submit("metadata", lambda: library._collect_info(storage, list(library.by_id.values())))
             processing.submit("damage-check", lambda: _safe(_damaged_check))
+    _cache_audit_tick()
     _auto_thumbs_tick()
     if tokens.any() and not library.hash_busy():
         hash_sig = (sig, bool(tokens.any()))
@@ -3316,10 +3315,54 @@ def _verify_info() -> dict:
     return out
 
 
+def _validate_cached_image(data, fmt):
+    if fmt not in ("jpeg","webp") or not data:
+        return False
+    try:
+        # Legacy cache entries must decode before establishing their checksum.
+        # If configured, this uses the same isolated decoder as originals.
+        render(data, 32, 70, fmt)
+        return True
+    except (ConnectionError, TimeoutError):
+        raise
+    except (UnidentifiedImageError, TooLarge, ValueError, OSError, SyntaxError,
+            Image.DecompressionBombError):
+        return False
+
+
+def _audit_saved_thumbnails():
+    removed = pthumbs.audit_thumbnails(_validate_cached_image) + db.audit_thumbnails(_validate_cached_image)
+    db.kv_set("media_audit_last", time.time())
+    if removed:
+        thumb_cache.clear()
+        _thumb_pass.pop("photo-thumbnails", None)
+        _thumb_pass.pop("video-thumbnails", None)
+        loop.call_soon_threadsafe(_upload_warm_seen.clear)
+    log.info("проверка сохранённых эскизов: повреждённых записей %d", removed)
+
+
+def _cache_audit_tick():
+    now = time.time()
+    last = db.kv_get("media_audit_last")
+    if last is None:
+        last = db.kv_get("verify_last") or str(now)
+        db.kv_set("media_audit_last", last)
+    if now - float(last) < VERIFY_EVERY:
+        return
+    sig = library.built_at
+    if _thumb_pass.get("cache-audit") == sig:
+        return
+    _thumb_pass["cache-audit"] = sig
+    processing.submit("cache-audit", _audit_saved_thumbnails)
+
+
+_verify_attempt = None
+
+
 def _verify_tick() -> None:
     """Раз в минуту, пока ПК включён: начать проверку, если прошёл месяц, продолжить прерванную,
     отметить завершённую. Отметки — в базе (kv): verify_last, verify_since, verify_paused."""
-    global _verify_checked
+    global _verify_checked, _verify_attempt
     now = time.time()
     if now - _verify_checked < 60 or not tokens.any() or library.state != "ready" or library.hash_busy():
         return
@@ -3328,9 +3371,10 @@ def _verify_tick() -> None:
     if last is None:
         db.kv_set("verify_last", now)       # хеши только что посчитаны — первая сверка через месяц
         return
-    if since and library.verify_state == "done":
+    if since and library.verify_state == "done" and not db.hashes_unchecked(float(since)) and not _unhashed():
         db.kv_set("verify_last", now)
         db.kv_set("verify_since", None)
+        _verify_attempt = None
         db.kv_set("verify_last_bad", library.verify_bad)
         audit("hash_verify_done", "", "", f"проверено {library.verify_done}, не совпало {library.verify_bad}")
         return
@@ -3338,7 +3382,9 @@ def _verify_tick() -> None:
         since = str(now)
         db.kv_set("verify_since", since)
     if since and db.kv_get("verify_paused") != "1":
-        library.start_verify(storage, float(since))
+        attempt = (since, library.built_at)
+        if _verify_attempt != attempt and library.start_verify(storage, float(since)):
+            _verify_attempt = attempt
 
 
 def _hash_progress() -> dict:
@@ -3803,7 +3849,7 @@ async def admin_damaged_check(_: Session = Depends(require_admin)):
     """Проверить сейчас, исправлены ли файлы (перечитать оригиналы)."""
     if not await PC.is_up():
         raise HTTPException(409, "pc down")
-    await on_pc(_damaged_check, True, timeout=600)
+    processing.submit("damage-check", lambda: _safe(_damaged_check, True))
     return no_store(JSONResponse({"ok": True}))
 
 
@@ -4122,6 +4168,7 @@ async def admin_overview(_: Session = Depends(require_admin)):
         "processing": processing.snapshot(),
         "thumbnail_failures": await run_in_threadpool(db.run,
             "SELECT scope,count(DISTINCT key) FROM thumbnail_failures GROUP BY scope"),
+        "media_audit_last": int(float(db.kv_get("media_audit_last") or 0)),
         "pthumbs": {"stored": pt_n, "bytes": pt_b, "photos": len(photos) - videos, "state": PT.state, "done": PT.done,
                     "total": PT.total, "failed": PT.failed},
         "hidden": n_hidden,

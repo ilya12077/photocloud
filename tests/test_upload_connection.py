@@ -84,7 +84,7 @@ class UploadConnectionTests(unittest.TestCase):
         from fastapi import HTTPException
         ident,sha = self.item["id"],self.item["sha"]
         self.cat.save_details(ident,sha,123,{"width":10})
-        self.db.run("INSERT INTO upload_previews VALUES(?,?,?,?)",(ident,sha,"webp:400:72",b"stored"))
+        self.db.run("INSERT INTO upload_previews(id,sha,kind,data) VALUES(?,?,?,?)",(ident,sha,"webp:400:72",b"stored"))
         async def thread(fn,*args):
             return fn(*args)
         async def photo(_ident,offline=False):

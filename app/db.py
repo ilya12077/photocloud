@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import hashlib
 import os
 import sqlite3
 import threading
@@ -129,6 +130,9 @@ class DB:
             pass
 
     def _migrate(self) -> None:
+        for table in ("vthumbs", "upload_previews"):
+            if "digest" not in {r[1] for r in self.con.execute(f"PRAGMA table_info({table})")}:
+                self.con.execute(f"ALTER TABLE {table} ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
         ver = self.con.execute("PRAGMA user_version").fetchone()[0]
         if ver < 1:
             # до 1.5.5 у JPEG с большими служебными блоками в начале (HONOR/Huawei)
@@ -473,7 +477,16 @@ class DB:
         return r[0][0] if r else None
 
     def vthumb_put(self, key: str, fmt: str, data: bytes) -> None:
-        self.run("INSERT OR REPLACE INTO vthumbs (key, fmt, data) VALUES (?, ?, ?)", (key, fmt, data))
+        self.run("INSERT OR REPLACE INTO vthumbs (key, fmt, data, digest) VALUES (?, ?, ?, ?)",
+                 (key, fmt, data, hashlib.sha256(data).hexdigest()))
+
+    def upload_preview_put(self, ident, sha, kind, data):
+        self.run("INSERT OR REPLACE INTO upload_previews(id,sha,kind,data,digest) VALUES(?,?,?,?,?)",
+                 (ident,sha,kind,data,hashlib.sha256(data).hexdigest()))
+
+    def audit_thumbnails(self, validate):
+        return (_audit_thumbnails(self.run, "vthumbs", ("key","fmt"), validate, skip_audio=True)
+                + _audit_thumbnails(self.run, "upload_previews", ("id","sha","kind"), validate))
 
     def vthumb_keys(self, fmt: str) -> set[str]:
         return {k for (k,) in self.run("SELECT key FROM vthumbs WHERE fmt = ?", (fmt,))}
@@ -567,6 +580,8 @@ class ThumbStore:
         con.execute("PRAGMA synchronous=NORMAL")
         con.execute("""CREATE TABLE IF NOT EXISTS thumbs (
             key TEXT NOT NULL, kind TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY (key, kind))""")
+        if "digest" not in {r[1] for r in con.execute("PRAGMA table_info(thumbs)")}:
+            con.execute("ALTER TABLE thumbs ADD COLUMN digest TEXT NOT NULL DEFAULT ''")
         self.con = con
         try:
             os.chmod(self.path, 0o600)
@@ -582,7 +597,14 @@ class ThumbStore:
         return r[0][0] if r else None
 
     def put(self, key: str, kind: str, data: bytes) -> None:
-        self._q("INSERT OR REPLACE INTO thumbs (key, kind, data) VALUES (?, ?, ?)", (key, kind, data))
+        self._q("INSERT OR REPLACE INTO thumbs (key, kind, data, digest) VALUES (?, ?, ?, ?)",
+                (key, kind, data, hashlib.sha256(data).hexdigest()))
+
+    def audit_thumbnails(self, validate):
+        removed = _audit_thumbnails(self._q, "thumbs", ("key","kind"), validate)
+        if removed:
+            self.fresh()
+        return removed
 
     def keys(self, kind: str) -> set[str]:
         return {k for (k,) in self._q("SELECT key FROM thumbs WHERE kind = ?", (kind,))}
@@ -634,3 +656,32 @@ class ThumbStore:
                     pass
             self._open()
             self._stats = (0.0, ())
+
+
+def _audit_thumbnails(query, table, columns, validate, skip_audio=False):
+    """Check bounded batches and never overwrite a concurrent new entry."""
+    names = ",".join(columns)
+    marks = ",".join("?" for _ in columns)
+    match = " AND ".join(c+"=?" for c in columns)
+    cursor = tuple("" for _ in columns)
+    removed = 0
+    while True:
+        rows = query(f"SELECT {names},data,digest FROM {table} "
+                     f"WHERE ({names})>({marks}) ORDER BY {names} LIMIT 64", cursor)
+        if not rows:
+            return removed
+        for row in rows:
+            pk, data, previous = tuple(row[:-2]), row[-2], row[-1]
+            cursor = pk
+            kind = pk[-1]
+            if skip_audio and kind == "audio":
+                continue
+            actual = hashlib.sha256(data).hexdigest()
+            good = previous == actual if previous else validate(data, kind.split(":")[0])
+            if not good:
+                query(f"DELETE FROM {table} WHERE {match} AND data=? AND digest=?",
+                      (*pk,data,previous))
+                removed += 1
+            elif not previous:
+                query(f"UPDATE {table} SET digest=? WHERE {match} AND data=? AND digest=''",
+                      (actual,*pk,data))

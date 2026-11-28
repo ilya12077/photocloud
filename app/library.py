@@ -585,17 +585,21 @@ class Library:
             return
         keep = {p.cache_key() for p in photos}
         try:
-            gone = db.info_prune(keep)
-            if gone:
-                log.info("подробности: убрано %d записей об отсутствующих файлах", gone)
-            gone = db.vthumbs_prune(keep)
-            if gone:
-                self.audio = self.audio & keep
-                log.info("эскизы видео: убрано %d об отсутствующих файлах", gone)
-            if self.thumbstore is not None:
-                gone = self.thumbstore.prune(keep)
-                if gone:
-                    log.info("эскизы фото: убрано %d об отсутствующих и изменённых файлах", gone)
+            # Never prune using an incomplete or superseded directory listing.
+            with self._lock:
+                if not self.skipped and (self.background_submit is None or
+                        (not self.busy() and keep == {p.cache_key() for p in self.by_id.values()})):
+                    gone = db.info_prune(keep)
+                    if gone:
+                        log.info("подробности: убрано %d записей об отсутствующих файлах", gone)
+                    gone = db.vthumbs_prune(keep)
+                    if gone:
+                        self.audio = self.audio & keep
+                        log.info("эскизы видео: убрано %d об отсутствующих файлах", gone)
+                    if self.thumbstore is not None:
+                        gone = self.thumbstore.prune(keep)
+                        if gone:
+                            log.info("эскизы фото: убрано %d об отсутствующих и изменённых файлах", gone)
             have = db.info_keys()
         except Exception as e:  # noqa: BLE001
             log.warning("подробности: база недоступна (%s)", e)
@@ -682,7 +686,7 @@ class Library:
             def run():
                 photos = list(self.by_id.values())
                 self._collect_hashes(storage, photos)          # сначала новые файлы
-                if self.hash_state not in ("stopped", "error"):
+                if self.hash_state != "stopped":
                     self._verify(storage, photos, since)
 
             if self.background_submit is not None:
@@ -769,9 +773,13 @@ class Library:
         if reader is None or db is None or not self.hash_wanted():
             return
         try:
-            gone = db.hashes_prune({p.cache_key() for p in photos})
-            if gone:
-                log.info("хеши: убрано %d записей об отсутствующих файлах", gone)
+            keep = {p.cache_key() for p in photos}
+            with self._lock:
+                if not self.skipped and (self.background_submit is None or
+                        (not self.busy() and keep == {p.cache_key() for p in self.by_id.values()})):
+                    gone = db.hashes_prune(keep)
+                    if gone:
+                        log.info("хеши: убрано %d записей об отсутствующих файлах", gone)
             have = set(db.hashes_load())
         except Exception as e:  # noqa: BLE001
             log.warning("хеши: база недоступна (%s)", e)

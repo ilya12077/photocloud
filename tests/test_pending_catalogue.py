@@ -21,7 +21,7 @@ class PendingCatalogueTests(unittest.TestCase):
             db = DB(Path(root)/"db.sqlite")
             cat = PendingCatalogue(db)
             self.assertEqual(cat.items()[0]["id"],i["id"])
-            db.run("INSERT INTO upload_previews VALUES(?,?,?,?)",(i["id"],i["sha"],"webp:400:72",b"data"))
+            db.run("INSERT INTO upload_previews(id,sha,kind,data) VALUES(?,?,?,?)",(i["id"],i["sha"],"webp:400:72",b"data"))
             db.run("INSERT INTO upload_imports VALUES(?,?,?,?,?,?)",(i["id"],i["sha"],"Album/pic.jpg",10,1700000000,1))
             cat.confirm(i["id"],i["sha"],"Album/pic.jpg",10,1700000000)
             self.assertEqual(cat.items(),[])
@@ -38,7 +38,7 @@ class PendingCatalogueTests(unittest.TestCase):
             i = {"id":"a"*32,"sha":"b"*64,"state":"ready","created":1}
             cat.remember([i])
             cat.save_details(i["id"],i["sha"],10,{"width":100})
-            db.run("INSERT INTO upload_previews VALUES(?,?,?,?)",(i["id"],i["sha"],"t",b"old"))
+            db.run("INSERT INTO upload_previews(id,sha,kind,data) VALUES(?,?,?,?)",(i["id"],i["sha"],"t",b"old"))
             cat.remember([dict(i,sha="c"*64)],complete=True)
             self.assertIsNone(cat.get(i["id"])["taken"])
             self.assertFalse(cat.get(i["id"])["info_ready"])

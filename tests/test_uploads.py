@@ -40,7 +40,7 @@ class DirectUploadTests(unittest.TestCase):
         from app.library import Photo
         db = DB(self.server / "preview.db")
         ident, sha, data = "a" * 32, "b" * 64, b"thumbnail"
-        db.run("INSERT INTO upload_previews VALUES(?,?,?,?)", (ident, sha, "webp:400:60", data))
+        db.run("INSERT INTO upload_previews(id,sha,kind,data) VALUES(?,?,?,?)", (ident, sha, "webp:400:60", data))
         db.run("INSERT INTO upload_imports VALUES(?,?,?,?,?,?)",
                (ident, sha, "album/new.jpg", 123, 1700000000, 1700000001))
         db.vthumbs_prune(set())
