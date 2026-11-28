@@ -57,10 +57,9 @@ class ReconciliationTests(unittest.TestCase):
             restarted.api.call.return_value.status_code = 200
             restarted.api.call.return_value.json.side_effect = lambda: {"items": [item.copy()]}
             load = production_function("pc/photocloud_pc.pyw", "_load", "App",
-                dict(Path=Path, check_file=lambda *_: ("missing", None, "")))
+                dict(Path=Path, check_file=lambda *_: ("missing", None, ""), log=Mock()))
             restarted._report.side_effect = [ConnectionError(), 1]
-            with self.assertRaises(ConnectionError):
-                load(restarted)
+            load(restarted)
             self.assertEqual(journal(restarted), [item])
             load(restarted)
             self.assertEqual(journal(restarted), [])

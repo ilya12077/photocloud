@@ -29,8 +29,8 @@ _FLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 def has_x264(ffmpeg: str) -> bool:
     try:
-        r = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, timeout=20,
-                           creationflags=_FLAGS)
+        from .video import bounded_ffmpeg
+        r = bounded_ffmpeg([ffmpeg, "-hide_banner", "-encoders"], 20)
         return b"libx264" in r.stdout
     except Exception:  # noqa: BLE001
         return False
@@ -38,8 +38,9 @@ def has_x264(ffmpeg: str) -> bool:
 
 def probe_duration(ffmpeg: str, src: str, protocols: str, demuxer: str) -> float | None:
     """Длительность из вывода `ffmpeg -i` (ffprobe в pip-сборке нет)."""
-    r = subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-protocol_whitelist", protocols,
-                        "-f", demuxer, "-i", src], capture_output=True, timeout=30, creationflags=_FLAGS)
+    from .video import bounded_ffmpeg
+    r = bounded_ffmpeg([ffmpeg, "-nostdin", "-hide_banner", "-threads", "1",
+                        "-protocol_whitelist", protocols, "-f", demuxer, "-i", src], 30)
     f = _FPS_RE.search(r.stderr)
     if f:
         if len(fps_of) > 5000:
@@ -72,14 +73,14 @@ def segment(ffmpeg: str, src: str, protocols: str, demuxer: str, index: int, dur
     if length <= 0:
         raise ValueError("segment out of range")
     cmd = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
-           "-protocol_whitelist", protocols, "-f", demuxer,
+           "-protocol_whitelist", protocols, "-threads", "2", "-f", demuxer,
            "-ss", f"{start:.3f}", "-i", src, "-t", f"{length:.3f}",
            "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
            # 60 к/с -> 30 (для просмотра хватает, а кодирование вдвое легче; кадры отбрасываются
            # до уменьшения, так что и масштабировать вдвое меньше). Не больше p["h"] по короткой
            # стороне (вертикальные тоже), чётные размеры, 8 бит.
            "-vf", picture_fix(demuxer) + ("fps=30," if fps_of.get(src, 0) > 32 else "") + f"scale='if(gt(iw,ih),-2,min({p['h']},iw))':'if(gt(iw,ih),min({p['h']},ih),-2)':flags=bilinear,format=yuv420p",
-           "-c:v", "libx264", "-preset", "superfast", "-crf", p["crf"],
+           "-c:v", "libx264", "-threads", "2", "-preset", "superfast", "-crf", p["crf"],
            "-maxrate", p["maxrate"], "-bufsize", p["bufsize"],
            "-profile:v", "high", "-level", "4.1", "-g", "48",
            "-force_key_frames", "expr:eq(n,0)",              # каждый кусок начинается с ключевого кадра
@@ -112,11 +113,11 @@ def live_clip(ffmpeg: str, src: str, protocols: str, demuxer: str, profile: str 
     p = LIVE_PROFILES[profile]
     h = p["h"]
     cmd = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
-           "-protocol_whitelist", protocols, "-f", demuxer, "-i", src, "-t", "10",
+           "-protocol_whitelist", protocols, "-threads", "2", "-f", demuxer, "-i", src, "-t", "10",
            "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
            "-vf", f"scale='if(gt(iw,ih),-2,min({h},iw))':'if(gt(iw,ih),min({h},ih),-2)':flags=bilinear,format=yuv420p",
            "-fpsmax", "30",
-           "-c:v", "libx264", "-preset", "superfast", "-crf", str(p["crf"]),
+           "-c:v", "libx264", "-threads", "2", "-preset", "superfast", "-crf", str(p["crf"]),
            "-maxrate", p["max"], "-bufsize", p["buf"], "-profile:v", "high", "-level", "4.1",
            "-c:a", "aac", "-b:a", p["a"], "-ac", "2",
            "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]

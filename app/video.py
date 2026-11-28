@@ -5,6 +5,8 @@ HLS-плейлист), мог бы заставить ffmpeg прочитать 
 from __future__ import annotations
 
 import logging
+import os
+import time
 import shutil
 import subprocess
 import sys
@@ -78,9 +80,8 @@ def _clean_err(b: bytes, limit: int = 700) -> str:
 def describe(ffmpeg: str, src: str, protocols: str, demuxer: str) -> str:
     """Какие потоки внутри файла (кодек, размер, пиксели) — для диагностики в логе."""
     try:
-        r = subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-protocol_whitelist", protocols,
-                            "-f", demuxer, "-i", src], capture_output=True, timeout=30,
-                           creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+        r = bounded_ffmpeg([ffmpeg, "-nostdin", "-hide_banner", "-threads", "1",
+                            "-protocol_whitelist", protocols, "-f", demuxer, "-i", src], 30)
         out = r.stderr.decode("utf-8", "replace")
         keep = [ln.strip() for ln in out.splitlines() if "Stream #" in ln or "Duration:" in ln
                 or "displaymatrix" in ln.lower() or "rotation" in ln.lower()]
@@ -144,32 +145,95 @@ def stop(tag: str) -> int:
     return len(procs)
 
 
-def _run(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
+# Bound all FFmpeg output, including diagnostics and probes, before it
+# accumulates in memory. The semaphore is shared by previews and transcodes.
+MAX_STDOUT = 32 * 1024 * 1024
+MAX_STDERR = 512 * 1024
+_FFMPEG_SLOTS = threading.BoundedSemaphore(2)
+
+
+def _run(cmd: list[str], timeout: int, max_stdout=MAX_STDOUT, max_stderr=MAX_STDERR,
+         child_limits=False) -> subprocess.CompletedProcess:
+    started = time.monotonic()
+    if not _FFMPEG_SLOTS.acquire(timeout=timeout):
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    pr = None
     tag = getattr(_tls, "tag", None)
-    pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-    if tag:
-        with _procs_mu:
-            _procs.setdefault(tag, set()).add(pr)
+    readers = []
+    errors = []
+    chunks = [bytearray(), bytearray()]
     try:
-        out, err = pr.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        pr.kill()
-        pr.communicate()
-        raise
-    finally:
+        actual = cmd
+        if child_limits and sys.platform.startswith("linux"):
+            # Avoid preexec_fn in the threaded web server. The helper sets
+            # hard process limits and then execs FFmpeg, retaining its PID.
+            actual = [sys.executable, "-m", "app.ffmpeg_limits", str(os.getpid()),
+                      str(timeout), *cmd]
+        pr = subprocess.Popen(actual, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
         if tag:
             with _procs_mu:
-                ps = _procs.get(tag)
-                if ps is not None:
-                    ps.discard(pr)
-                    if not ps:
-                        del _procs[tag]
-    if tag and pr.returncode != 0:
-        with _procs_mu:
-            if _stopped.pop(tag, None) is not None:
-                raise Stopped()
-    return subprocess.CompletedProcess(cmd, pr.returncode, out, err)
+                _procs.setdefault(tag, set()).add(pr)
+
+        def drain(pipe, output, maximum):
+            try:
+                while True:
+                    data = os.read(pipe.fileno(), min(65536, maximum-len(output)+1))
+                    if not data:
+                        return
+                    if len(data) > maximum-len(output):
+                        raise ValueError("FFmpeg output limit exceeded")
+                    output.extend(data)
+            except Exception as exc:
+                errors.append(exc)
+                try:
+                    pr.kill()
+                except OSError:
+                    pass
+
+        for pipe, output, limit in zip((pr.stdout, pr.stderr), chunks, (max_stdout, max_stderr)):
+            thread = threading.Thread(target=drain, args=(pipe, output, limit), daemon=True)
+            readers.append(thread)
+            thread.start()
+        remaining = max(0.01, timeout - (time.monotonic()-started))
+        pr.wait(timeout=remaining)
+        for thread in readers:
+            thread.join(timeout=2)
+        if any(thread.is_alive() for thread in readers):
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if errors:
+            raise errors[0]
+        if tag and pr.returncode != 0:
+            with _procs_mu:
+                if _stopped.pop(tag, None) is not None:
+                    raise Stopped()
+        return subprocess.CompletedProcess(cmd, pr.returncode, bytes(chunks[0]), bytes(chunks[1]))
+    finally:
+        try:
+            if pr is not None:
+                if pr.poll() is None:
+                    pr.kill()
+                    pr.wait()
+                for thread in readers:
+                    thread.join(timeout=2)
+                for pipe in (pr.stdout, pr.stderr):
+                    pipe.close()
+                if tag:
+                    with _procs_mu:
+                        ps = _procs.get(tag)
+                        if ps is not None:
+                            ps.discard(pr)
+                            if not ps:
+                                del _procs[tag]
+                                _stopped.pop(tag, None)
+        finally:
+            _FFMPEG_SLOTS.release()
+
+
+def bounded_ffmpeg(cmd, timeout):
+    return _run([cmd[0], "-max_alloc", str(128 * 1024 * 1024),
+                 "-filter_threads", "1", "-filter_complex_threads", "1", *cmd[1:]],
+                timeout, child_limits=True)
 
 
 def run_ff(cmd: list[str], src: str, protocols: str, demuxer: str, timeout: int):
@@ -179,12 +243,12 @@ def run_ff(cmd: list[str], src: str, protocols: str, demuxer: str, timeout: int)
     if pre:
         i = cmd.index("-i")
         cmd = cmd[:i] + pre + cmd[i:]
-    r = _run(cmd, timeout)
+    r = bounded_ffmpeg(cmd, timeout)
     if pre is None and r.returncode != 0 and any(m in r.stderr for m in _BAD_COLOR):
         fix = colorfix_args(ffmpeg, src, protocols, demuxer)
         if fix:
             i = cmd.index("-i")
-            r = _run(cmd[:i] + fix + cmd[i:], timeout)
+            r = bounded_ffmpeg(cmd[:i] + fix + cmd[i:], timeout)
     return r
 
 
