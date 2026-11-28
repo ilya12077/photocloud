@@ -3,6 +3,16 @@ import json
 import time
 
 
+def state_path(ident, sha):
+    # Colon cannot occur in a valid Windows gallery path.
+    return 'upload:' + ident + ':' + sha
+
+
+def _clear_state(con, path):
+    for table in ('starred', 'user_hidden', 'user_groups'):
+        con.execute(f'DELETE FROM {table} WHERE path=?', (path,))
+
+
 class PendingCatalogue:
     def __init__(self, db):
         self.db = db
@@ -17,6 +27,9 @@ class PendingCatalogue:
                     ident, sha = i["id"], i["sha"]
                     if con.execute("SELECT 1 FROM upload_receipts WHERE id=?", (ident,)).fetchone():
                         continue
+                    previous = con.execute("SELECT sha FROM upload_catalogue WHERE id=?", (ident,)).fetchone()
+                    if previous and previous[0] != sha:
+                        _clear_state(con, state_path(ident, previous[0]))
                     con.execute("DELETE FROM upload_delete_marks WHERE id=? AND sha<>?", (ident, sha))
                     con.execute("DELETE FROM upload_previews WHERE id=? AND sha<>?", (ident, sha))
                     con.execute("""INSERT INTO upload_catalogue(id,sha,manifest) VALUES(?,?,?)
@@ -37,10 +50,12 @@ class PendingCatalogue:
 
     @staticmethod
     def _drop(con, ident):
+        row = con.execute("SELECT sha FROM upload_catalogue WHERE id=?", (ident,)).fetchone()
         con.execute("DELETE FROM upload_delete_marks WHERE id=?", (ident,))
         con.execute("DELETE FROM upload_catalogue WHERE id=?", (ident,))
-        # An import may still need the old previews until the main index publishes.
         if not con.execute("SELECT 1 FROM upload_imports WHERE id=?", (ident,)).fetchone():
+            if row:
+                _clear_state(con, state_path(ident, row[0]))
             con.execute("DELETE FROM upload_previews WHERE id=?", (ident,))
 
     def drop(self, ident):
@@ -75,11 +90,39 @@ class PendingCatalogue:
         return rows[0][0] if rows else None
 
     def confirm(self, ident, sha, destination, size, mtime):
-        # Both entries survive restart. The receipt is written only after the
-        # PC manifest has been removed; an interrupted transfer can be retried.
-        self.db.run("INSERT OR REPLACE INTO upload_receipts VALUES(?,?,?,?)",
-                    (ident,sha,destination,mtime))
-        self.drop(ident)
+        with self.db.mu:
+            con = self.db.con
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                con.execute("INSERT OR REPLACE INTO upload_receipts VALUES(?,?,?,?)",
+                            (ident,sha,destination,mtime))
+                self._drop(con, ident)
+                con.execute("COMMIT")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
+
+    def finish_import(self, ident, sha, destination, valid):
+        """Move user metadata only after the destination has been verified."""
+        source = state_path(ident, sha)
+        with self.db.mu:
+            con = self.db.con
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                if valid:
+                    for table in ("starred", "user_hidden"):
+                        con.execute(f"""INSERT OR IGNORE INTO {table}(user,path,at)
+                            SELECT user,?,at FROM {table} WHERE path=?""", (destination,source))
+                    con.execute("""INSERT OR IGNORE INTO user_groups(user,path,gid,cover,at)
+                        SELECT user,?,gid,cover,at FROM user_groups WHERE path=?""", (destination,source))
+                _clear_state(con, source)
+                con.execute("DELETE FROM upload_previews WHERE id=? AND sha=?", (ident,sha))
+                con.execute("DELETE FROM upload_import_details WHERE id=? AND sha=?", (ident,sha))
+                con.execute("DELETE FROM upload_imports WHERE id=? AND sha=?", (ident,sha))
+                con.execute("COMMIT")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
 
 
     def marks(self):

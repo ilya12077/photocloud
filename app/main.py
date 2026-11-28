@@ -44,7 +44,7 @@ from .auth import USER_RE, LoginLimiter, Session, SessionStore, UserError, UserS
 from .ha import HomeAssistant, clean
 from .images import LRUBytes, TooLarge, decode, embedded_heic, embedded_jpeg, finish, read_head, read_limited, render as _local_render
 from . import transcode, video, media_worker, meta
-from .pending import PendingCatalogue
+from .pending import PendingCatalogue, state_path
 from datetime import datetime
 from .google_auth import GoogleAuth, GoogleError
 from .yandex_auth import YandexAuth, YandexError
@@ -995,6 +995,14 @@ class _Mine:
     def changed(self, user: str) -> None:
         self.gen[user] = self.gen.get(user, 0) + 1
 
+    def reload(self) -> None:
+        users = set(self.hidden) | set(self.groups) | set(self.starred)
+        self.hidden = db.hidden_load()
+        self.groups = db.groups_load()
+        self.starred = db.starred_load()
+        for user in users | set(self.hidden) | set(self.groups) | set(self.starred):
+            self.changed(user)
+
     def forget(self, user: str) -> None:
         for d in (self.hidden, self.groups, self.starred):
             d.pop(user, None)
@@ -1049,22 +1057,40 @@ async def get_library(request: Request, hidden: int = 0, starred: int = 0, s: Se
     return Response(v.payload, media_type="application/json", headers=headers)
 
 
-async def _targets(request: Request, s: Session, with_live: bool = True, extra: tuple = ()) -> tuple[list, dict]:
+async def _targets(request: Request, s: Session, with_live: bool = True, extra: tuple = (),
+                   allow_upload: bool = False) -> tuple[list, dict]:
     """Файлы по id из тела запроса: только видимые пользователю; живое фото — вместе с роликом."""
-    d = await read_json(request, limit=HIDE_MAX * 12 + 100)
+    d = await read_json(request, limit=HIDE_MAX * (48 if allow_upload else 12) + 100)
     ids = d.get("ids")
     if not isinstance(ids, list) or not ids or len(ids) > HIDE_MAX or not all(isinstance(i, str) for i in ids):
         return [], d
     out = []
+    pending = {}
+    if allow_upload and s.role == "admin" and any(pid.startswith("upload:") for pid in ids):
+        items = await run_in_threadpool(pending_catalogue.items)
+        for item in _decorate_pending(items):
+            p = _pending_model(item)
+            p.rel = state_path(item["id"], item["sha"])
+            p.live = item["live"]
+            pending[p.id] = p
     for pid in dict.fromkeys(ids):
-        p = library.get(pid)
-        if not visible(s, p):
-            continue                                  # чужое и несуществующее молча пропускаем
+        p = pending.get(pid) if pid.startswith("upload:") else library.get(pid)
+        if not p or (not pid.startswith("upload:") and not visible(s, p)):
+            continue
         out.append(p)
-        q = library.get(p.live) if with_live and p.live else None
+        q = (pending.get(p.live) or library.get(p.live)) if with_live and p.live else None
         if q is not None:
             out.append(q)
-    return out, d
+    return list({p.id: p for p in out}.values()), d
+
+
+def _check_curation(ps):
+    # Revalidate under mine.mu, before modifying metadata of a possibly moved upload.
+    for p in ps:
+        if p.id.startswith("upload:"):
+            item = pending_catalogue.get(p.id[7:])
+            if not item or p.rel != state_path(item["id"], item["sha"]):
+                raise HTTPException(409, "файл перенесён или изменился; обновите галерею")
 
 
 def _sample(ps) -> str:
@@ -1078,12 +1104,13 @@ def _n(ps) -> int:
 
 @app.post("/api/hide", dependencies=[Depends(require_csrf)])
 async def hide_photos(request: Request, s: Session = Depends(require_user)):
-    ps, _ = await _targets(request, s)
+    ps, _ = await _targets(request, s, allow_upload=True)
     if not ps:
         return _bad("нечего скрывать")
 
     def go() -> None:
         with mine.mu:
+            _check_curation(ps)
             db.hidden_put(s.user, [p.rel for p in ps])
             cur = dict(mine.hidden.get(s.user, {}))
             cur.update({p.rel: time.time() for p in ps})
@@ -1097,7 +1124,7 @@ async def hide_photos(request: Request, s: Session = Depends(require_user)):
 
 @app.post("/api/unhide", dependencies=[Depends(require_csrf)])
 async def unhide_photos(request: Request, s: Session = Depends(require_user)):
-    ps, _ = await _targets(request, s)
+    ps, _ = await _targets(request, s, allow_upload=True)
     if not ps:
         return _bad("нечего показывать")
     admin = s.role == "admin"  # type: ignore[attr-defined]
@@ -1109,10 +1136,15 @@ async def unhide_photos(request: Request, s: Session = Depends(require_user)):
         # админ возвращает в галерею у всех, кто это скрыл; пользователь — только у себя
         who = [w for w, d in list(mine.hidden.items()) if drop & d.keys()] if admin else [s.user]
         with mine.mu:
+            _check_curation(ps)
             for w in who:
+                db.hidden_delete(w, paths)
                 mine.hidden[w] = {k: v for k, v in mine.hidden.get(w, {}).items() if k not in drop}
                 mine.changed(w)
         if admin:
+            uploads = [p.id[7:] for p in ps if p.id.startswith("upload:")]
+            if uploads:
+                pending_catalogue.mark(uploads, s.user, False)
             db.marks_delete(paths)                    # админ вернул в галерею — удалять уже не нужно
             _marks = db.marks_load()
 
@@ -1406,13 +1438,11 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
                (ident, item["sha"], taken, info))
         db.run("INSERT OR REPLACE INTO upload_imports VALUES(?,?,?,?,?,?)",
                (ident, item["sha"], destination, total, int(stamp[1]), time.time()))
-        try:
-            _promote_upload_preview(ident, item["sha"], destination, total, int(stamp[1]))
-        except Exception:
-            log.exception("перенос эскиза будет повторён при индексации")
-        if not upload_queue.completed(ident, destination):
-            raise ValueError("состояние загрузки изменилось")
-        pending_catalogue.confirm(ident, item["sha"], destination, total, int(stamp[1]))
+        # Reuse cached data only at the next verified index publication.
+        with mine.mu:
+            if not upload_queue.completed(ident, destination):
+                raise ValueError("состояние загрузки изменилось")
+            pending_catalogue.confirm(ident, item["sha"], destination, total, int(stamp[1]))
     try:
         await on_pc(confirm, timeout=3600)
     except (ValueError, OSError) as e:
@@ -1587,7 +1617,7 @@ async def pc_deleted(request: Request, sess: dict = Depends(require_pc)):
 @app.post("/api/group", dependencies=[Depends(require_csrf)])
 async def group_photos(request: Request, s: Session = Depends(require_admin)):
     """ids — по порядку в ленте: первый станет обложкой."""
-    ps, _ = await _targets(request, s, with_live=False)
+    ps, _ = await _targets(request, s, with_live=False, allow_upload=True)
     ps = [p for p in ps if not (p.video and p.live)]
     if len(ps) < 2:
         return _bad("в группе должно быть не менее двух файлов")
@@ -1595,6 +1625,7 @@ async def group_photos(request: Request, s: Session = Depends(require_admin)):
 
     def go() -> None:
         with mine.mu:
+            _check_curation(ps)
             db.groups_set(s.user, gid, [p.rel for p in ps], ps[0].rel)
             mine.groups[s.user] = db.groups_load().get(s.user, {})
             mine.changed(s.user)
@@ -1607,7 +1638,7 @@ async def group_photos(request: Request, s: Session = Depends(require_admin)):
 @app.post("/api/ungroup", dependencies=[Depends(require_csrf)])
 async def ungroup_photos(request: Request, s: Session = Depends(require_admin)):
     """Разобрать свои группы, в которые входят эти файлы (целиком)."""
-    ps, _ = await _targets(request, s, with_live=False)
+    ps, _ = await _targets(request, s, with_live=False, allow_upload=True)
     g = mine.groups.get(s.user, {})
     gids = sorted({g[p.rel][0] for p in ps if p.rel in g})
     if not gids:
@@ -1615,6 +1646,7 @@ async def ungroup_photos(request: Request, s: Session = Depends(require_admin)):
 
     def go() -> None:
         with mine.mu:
+            _check_curation(ps)
             db.groups_drop(s.user, gids)
             mine.groups[s.user] = db.groups_load().get(s.user, {})
             mine.changed(s.user)
@@ -1641,7 +1673,7 @@ async def upload_folders(_: Session = Depends(require_admin)):
 
 
 @app.get("/api/upload/list")
-async def upload_list(_: Session = Depends(require_admin)):
+async def upload_list(s: Session = Depends(require_admin)):
     if await PC.is_up():
         try:
             await _refresh_pending_catalogue()
@@ -1650,9 +1682,21 @@ async def upload_list(_: Session = Depends(require_admin)):
     items = await run_in_threadpool(pending_catalogue.items)
     if await PC.is_up():
         _queue_upload_previews(items)
-    marks = await run_in_threadpool(pending_catalogue.marks)
-    return no_store(JSONResponse({"items": [
-        dict(i, **marks.get(i["id"], {})) for i in await run_in_threadpool(_decorate_pending, items)]}))
+    def decorate():
+        marks = pending_catalogue.marks()
+        with mine.mu:
+            hidden = _hidden_all()
+            starred = mine.starred.get(s.user, set())
+            groups = mine.groups.get(s.user, {})
+            out = []
+            for item in _decorate_pending(items):
+                path = state_path(item["id"], item["sha"])
+                gid, cover = groups.get(path, ("", False))
+                out.append(dict(item, **marks.get(item["id"], {}), hidden=path in hidden,
+                    hidden_here=path in mine.hidden.get(s.user, {}), starred=path in starred,
+                    group=gid, cover=cover))
+            return out
+    return no_store(JSONResponse({"items": await run_in_threadpool(decorate)}))
 
 
 @app.post("/api/upload/marks", dependencies=[Depends(require_csrf)])
@@ -1935,13 +1979,20 @@ def _promote_upload_details(ident, sha, key):
             db.info_put(key, info)
 
 
-def _finish_upload_imports():
-    # Индекс мог начать обход раньше подтверждения переноса. Повторяем
-    # запись эскизов, когда новый путь действительно появился в индексе.
-    rows = db.run("SELECT id,sha,destination,size,mtime,created FROM upload_imports")
+def _finish_upload_imports(photos):
+    # Before publishing: only confirmed transfers, matched against the scanned destination.
+    rows = db.run("""SELECT i.id,i.sha,i.destination,i.size,i.mtime,i.created
+        FROM upload_imports i JOIN upload_receipts r
+        ON i.id=r.id AND i.sha=r.sha AND i.destination=r.destination AND i.mtime=r.mtime""")
+    indexed = {p.rel: p for p in photos}
     for ident, sha, destination, size, mtime, created in rows:
-        p = _by_rel(destination)
-        if not p or p.size != size or int(p.mtime) != mtime:
+        p = indexed.get(destination)
+        if not p:
+            continue
+        if p.size != size or int(p.mtime) != mtime:
+            with mine.mu:
+                pending_catalogue.finish_import(ident, sha, destination, False)
+                mine.reload()
             continue
         try:
             # Повторно проверить оригинал, прежде чем привязывать результаты
@@ -1955,16 +2006,17 @@ def _finish_upload_imports():
             if actual != sha or not stamp or stamp[0] != size or int(stamp[1]) != mtime:
                 log.warning("перенесённый файл изменился: %s", destination)
                 # Обычный индекс обработает новую версию; старый хеш не переносим.
-                db.run("DELETE FROM upload_import_details WHERE id=?", (ident,))
-                db.run("DELETE FROM upload_previews WHERE id=?", (ident,))
-                db.run("DELETE FROM upload_imports WHERE id=?", (ident,))
+                with mine.mu:
+                    pending_catalogue.finish_import(ident, sha, destination, False)
+                    mine.reload()
                 continue
             _promote_upload_preview(ident, sha, destination, size, mtime)
             _promote_upload_details(ident, sha, p.cache_key())
             db.hashes_put_many([(p.cache_key(), sha)])
-            db.run("DELETE FROM upload_previews WHERE id=? AND sha=?", (ident, sha))
-            db.run("DELETE FROM upload_import_details WHERE id=?", (ident,))
-            db.run("DELETE FROM upload_imports WHERE id=?", (ident,))
+            p.taken = library.cache.get(p.cache_key()) or p.taken
+            with mine.mu:
+                pending_catalogue.finish_import(ident, sha, destination, True)
+                mine.reload()
         except Exception:
             log.exception("не удалось завершить перенос эскиза %s", ident)
 
@@ -2128,17 +2180,21 @@ async def starred_ids(s: Session = Depends(require_user)):
     """id избранных файлов пользователя (чтобы рисовать звёздочки в ленте и в просмотре)."""
     def ids() -> list[str]:
         out = []
-        for rel in list(mine.starred.get(s.user, ())):
+        paths = mine.starred.get(s.user, set())
+        for rel in list(paths):
             p = _by_rel(rel)
             if p is not None and visible(s, p):
                 out.append(p.id)
+        if s.role == "admin":
+            out.extend("upload:" + i["id"] for i in pending_catalogue.items()
+                       if state_path(i["id"], i["sha"]) in paths)
         return out
     return no_store(JSONResponse({"ids": await run_in_threadpool(ids)}))
 
 
 @app.post("/api/star", dependencies=[Depends(require_csrf)])
 async def star_photos(request: Request, s: Session = Depends(require_admin)):
-    ps, d = await _targets(request, s, with_live=False)
+    ps, d = await _targets(request, s, with_live=False, allow_upload=True)
     on = d.get("on")
     if not isinstance(on, bool):
         return _bad("on: true/false")
@@ -2148,6 +2204,7 @@ async def star_photos(request: Request, s: Session = Depends(require_admin)):
 
     def go() -> None:
         with mine.mu:
+            _check_curation(ps)
             (db.starred_put if on else db.starred_delete)(s.user, paths)
             cur = set(mine.starred.get(s.user, ()))
             if on:
@@ -3101,10 +3158,6 @@ def _damaged_check(force: bool = False) -> None:
 
 
 def _after_scan() -> None:
-    try:
-        _finish_upload_imports()
-    except Exception:
-        log.exception("не удалось завершить перенос эскизов")
     threading.Thread(target=lambda: _safe(_damaged_check), name="meta-damaged", daemon=True).start()
     # Журнал событий изменённого архива больше не нужен после полного обхода.
     # Не чистим его при пропущенных папках, чтобы не подтвердить ложные удаления.
@@ -3124,6 +3177,7 @@ def _safe(fn, *a) -> None:
         log.exception("проверка повреждённых файлов")
 
 
+library.before_publish = _finish_upload_imports
 library.on_built = _after_scan
 
 

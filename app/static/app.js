@@ -361,10 +361,11 @@ function mergePending(base, items) {
   // Если ПК уже перенёс файл и индекс его увидел, временная копия не нужна.
   const key = (folder, name, size, mtime) => JSON.stringify([folder.toLowerCase(), name.toLowerCase(), size, mtime]);
   const indexed = new Set(base.photos.map(p => key(base.folders[p[1]], p[2], p[5], p[4])));
-  const added = [], live = {...base.live};
+  const added = [], live = {...base.live}, grp = {...base.grp}, cov = new Set(base.cov || []);
   for (const item of items) {
     if (!item.id || !item.name || !Number.isFinite(item.mtime) || !Number.isFinite(item.size)) continue;
-    if (STARRED || (HID ? !item.delete_at : !!item.delete_at)) continue;
+    if (HID ? !(item.hidden || item.delete_at)
+      : item.hidden_here || item.delete_at || (STARRED && !item.starred)) continue;
     const folder = item.folder || '', mtime = Math.floor(item.mtime), size = Math.ceil(item.size / 1024);
     // A name/size/mtime collision is not proof of identical contents.
     // The server removes the pending entry only after a verified transfer.
@@ -385,14 +386,17 @@ function mergePending(base, items) {
       live['upload:' + item.id] = item.live;
       if (flags & F_VIDEO) continue;
     }
-    added.push(['upload:' + item.id, ensureFolder(folder), item.name, date, mtime, size, flags]);
+    const id = 'upload:' + item.id;
+    if (item.group) grp[id] = item.group;
+    if (item.cover) cov.add(id);
+    added.push([id, ensureFolder(folder), item.name, date, mtime, size, flags]);
   }
   if (!added.length) return base;
-  return { ...base, folders, live, photos: [...base.photos, ...added].sort((a,b) => b[3] - a[3]) };
+  return { ...base, folders, live, grp, cov, photos: [...base.photos, ...added].sort((a,b) => b[3] - a[3]) };
 }
 
 async function refreshPendingGallery() {
-  if (!st.baseLib || st.me?.role !== 'admin' || STARRED || $('main').hidden || !$('viewer').hidden || SEL.on) return;
+  if (!st.baseLib || st.me?.role !== 'admin' || $('main').hidden || !$('viewer').hidden || SEL.on) return;
   const seq = ++st.pendingSeq;
   try {
     const r = await api('/api/upload/list', {poll: true, timeout: 15000});
@@ -400,12 +404,16 @@ async function refreshPendingGallery() {
     const data = await r.json();
     if (seq !== st.pendingSeq || !st.baseLib || $('main').hidden || !$('viewer').hidden || SEL.on) return;
     const items = data.items || [];
-    const key = JSON.stringify(items.map(x => [x.id,x.sha,x.folder,x.name,x.size,x.mtime,x.date,x.flags,x.live,x.info_ready,x.delete_at]));
+    const key = JSON.stringify(items.map(x => [x.id,x.sha,x.folder,x.name,x.size,x.mtime,x.date,x.flags,x.live,x.info_ready,x.delete_at,x.hidden,x.hidden_here,x.starred,x.group,x.cover]));
     if (key === st.pendingKey) return;
     const place = keepPlace();
     st.pendingItems = items; st.pendingKey = key;
     for (const id of [...MARK.ids]) if (isPendingId(id)) MARK.ids.delete(id);
-    for (const item of items) if (item.delete_at) MARK.ids.add('upload:' + item.id);
+    for (const id of [...STAR.ids]) if (isPendingId(id)) STAR.ids.delete(id);
+    for (const item of items) {
+      if (item.delete_at) MARK.ids.add('upload:' + item.id);
+      if (item.starred) STAR.ids.add('upload:' + item.id);
+    }
     installLibrary(mergePending(st.baseLib, items));
     restorePlace(place);
   } catch (_) {}
@@ -1622,14 +1630,10 @@ function selUpdate() {
   $('grid').classList.toggle('selmode', SEL.on);
   $('sel-n').textContent = `Выбрано: ${SEL.set.size.toLocaleString('ru')}`;
   for (const id of ['sel-download', 'sel-hide', 'sel-show', 'sel-star', 'sel-unstar', 'sel-del']) $(id).disabled = !SEL.set.size;
-  const ids = selIds(), pending = ids.some(isPendingId);
-  if (pending) {
-    for (const id of ['sel-hide','sel-show','sel-star','sel-unstar']) $(id).disabled = true;
-    // ZIP accepts authorised upload IDs as well as archived IDs.
-  }
-  $('sel-group').disabled = pending || ids.length < 2;
+  const ids = selIds();
+  $('sel-group').disabled = ids.length < 2;
   // «Разгруппировать» — если среди выбранных есть фото из группы
-  $('sel-ungroup').hidden = !st.me || st.me.role !== 'admin' || pending || ![...SEL.set].some((id) => GX.byId.has(id));
+  $('sel-ungroup').hidden = !st.me || st.me.role !== 'admin' || ![...SEL.set].some((id) => GX.byId.has(id));
   // «Не удалять» — когда среди выбранных есть помеченные на удаление
   $('sel-undel').hidden = !HID || !st.me || !st.me.can_delete || ![...SEL.set].some((id) => MARK.ids.has(id));
   for (const h of $('grid').querySelectorAll('.mhead, .dhead')) h.classList.toggle('sel', SEL.on && monthAllSel(+h.dataset.start, +h.dataset.n));
@@ -1815,7 +1819,7 @@ function paintStars() {
 }
 function starBtn() {
   const ph = st.list[V.i], on = !!ph && STAR.ids.has(ph[0]);
-  $('v-star').hidden = HID || st.me?.role !== 'admin' || !!ph && isPendingId(ph[0]);
+  $('v-star').hidden = HID || st.me?.role !== 'admin';
   $('v-star').classList.toggle('on', on);
   $('v-star').title = $('v-star').ariaLabel = on ? 'Убрать из избранного' : 'В избранное';
 }
@@ -1834,7 +1838,7 @@ async function selStar(on) {
     const n = ids.length.toLocaleString('ru');
     const place = STARRED && !on ? keepPlace(new Set(ids)) : null;
     selEnd();
-    if (STARRED) await loadLibrary();                       // убранные из избранного уходят со страницы
+    if (STARRED) { await loadLibrary(); await refreshPendingGallery(); }
     banner(on ? `В избранном: +${n}` : `Убрано из избранного: ${n}`);
     restorePlace(place);
     setTimeout(() => { if (/избранн/.test($('banner-text').textContent)) banner(null); }, 3000);

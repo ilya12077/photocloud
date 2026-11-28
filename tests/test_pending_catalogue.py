@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from app.db import DB
-from app.pending import PendingCatalogue
+from app.pending import PendingCatalogue, state_path
 
 
 class PendingCatalogueTests(unittest.TestCase):
@@ -66,4 +66,39 @@ class PendingCatalogueTests(unittest.TestCase):
             cat.mark([i["id"]], "admin", True)
             cat.drop(i["id"])
             self.assertEqual(cat.marks(), {})
+            db.con.close()
+
+
+    def test_confirmed_import_moves_state_without_touching_existing_marks(self):
+        with tempfile.TemporaryDirectory() as root:
+            db = DB(Path(root)/"db.sqlite")
+            cat = PendingCatalogue(db)
+            i = {"id":"a"*32,"sha":"b"*64,"state":"ready","created":1}
+            cat.remember([i])
+            src = state_path(i["id"],i["sha"])
+            dst = "Album/pic.jpg"
+            db.starred_put("admin",[src])
+            db.hidden_put("admin",[src])
+            db.groups_set("admin","group",[src,"other.jpg"],src)
+            db.run("INSERT INTO upload_imports VALUES(?,?,?,?,?,?)",(i["id"],i["sha"],dst,10,1,1))
+            cat.confirm(i["id"],i["sha"],dst,10,1)
+            self.assertIn(src,db.starred_load()["admin"])
+            cat.finish_import(i["id"],i["sha"],dst,True)
+            self.assertEqual(db.starred_load()["admin"],{dst})
+            self.assertIn(dst,db.hidden_load()["admin"])
+            self.assertEqual(db.groups_load()["admin"][dst],("group",True))
+            self.assertNotIn(src,db.groups_load()["admin"])
+            self.assertEqual(db.marks_rows(),[])
+            db.con.close()
+
+    def test_changed_import_does_not_move_state(self):
+        with tempfile.TemporaryDirectory() as root:
+            db = DB(Path(root)/"db.sqlite")
+            cat = PendingCatalogue(db)
+            i = {"id":"a"*32,"sha":"b"*64,"state":"ready","created":1}
+            cat.remember([i])
+            src = state_path(i["id"],i["sha"])
+            db.starred_put("admin",[src])
+            cat.finish_import(i["id"],i["sha"],"other.jpg",False)
+            self.assertEqual(db.starred_load(),{})
             db.con.close()

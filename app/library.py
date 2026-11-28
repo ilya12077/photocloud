@@ -229,6 +229,7 @@ class Library:
         self.info_reader = None       # p -> dict; задаёт main (читает файл с ПК)
         self.thumbstore = None        # эскизы фото в базе (ThumbStore); задаёт main
         self.snapshot: Path | None = None   # последний список файлов на диске; задаёт main
+        self.before_publish = None    # validate confirmed upload transitions before exposing the new index
         self.on_built = None          # () -> None; после каждого сканирования (main: повреждённые файлы)
         self.info_total = self.info_done = 0
         self.info_state = ""          # "" | running | stopped | done
@@ -474,6 +475,8 @@ class Library:
         t0 = self.attempted_at = time.time()
         try:
             photos, folder_list = self._scan(storage.walk())
+            if self.before_publish:
+                self.before_publish(photos)
             self._publish(photos, folder_list)
             self.skipped = getattr(storage, "skipped", 0)
             self._save_snapshot(photos)
