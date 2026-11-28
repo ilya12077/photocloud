@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import contextlib
 import ipaddress
 import json
@@ -41,8 +42,8 @@ from .db import DB, ThumbStore
 from .backup import TokenStore
 from .auth import USER_RE, LoginLimiter, Session, SessionStore, UserError, UserStore
 from .ha import HomeAssistant, clean
-from .images import LRUBytes, TooLarge, decode, embedded_heic, embedded_jpeg, finish, read_head, read_limited, render
-from . import transcode, video
+from .images import LRUBytes, TooLarge, decode, embedded_heic, embedded_jpeg, finish, read_head, read_limited, render as _local_render
+from . import transcode, video, media_worker
 from .google_auth import GoogleAuth, GoogleError
 from .yandex_auth import YandexAuth, YandexError
 from .passkeys import Passkeys, PasskeyError, rp_for
@@ -1997,9 +1998,22 @@ def _video_src(p) -> tuple[str, str]:
     return f"http://{host}:{S.port}/internal/raw/{p.id}?k={INTERNAL_TOKEN}", "http,tcp"
 
 
+def render(data, box, quality, fmt="webp", tm=None):
+    if media_worker.enabled():
+        return media_worker.request("image", lambda: io.BytesIO(data), ext="", box=box,
+                                    quality=quality, fmt=fmt, limit=S.max_decode_mb * 1024 * 1024)
+    return _local_render(data, box, quality, fmt, tm)
+
+
 def _produce(p, box: int, quality: int, tm: dict | None = None,
              opener=None, video_source=None) -> bytes:
     tm = {} if tm is None else tm
+    if media_worker.enabled():
+        return media_worker.request("frame" if p.video else "image",
+                                    opener or (lambda: storage.open(p.rel)),
+                                    ext=p.ext, box=box, quality=quality, fmt=S.image_format,
+                                    embedded=box <= S.thumb_size,
+                                    limit=S.max_decode_mb * 1024 * 1024)
     if p.video:
         if not FFMPEG:
             raise ValueError("no ffmpeg")
@@ -2391,6 +2405,9 @@ def _info_from_file(p) -> dict:
     """Подробности без чтения файла целиком: EXIF и размеры почти всегда в начале
     (JPEG — до начала данных картинки, обычно до 256 КБ; HEIC — 512 КБ). Только если у HEIC в начале не нашлось ни
     камеры, ни координат, дочитываем файл — у части программ EXIF лежит в конце."""
+    if media_worker.enabled():
+        return media_worker.request("info", lambda: storage.open(p.rel), ext=p.ext,
+                                    limit=S.max_decode_mb * 1024 * 1024)
     with storage.open(p.rel) as f:
         head = f.read(512 * 1024) if p.ext in HEIC_EXT else read_head(f)
         info = geo.exif_info(head)
@@ -3557,8 +3574,12 @@ async def _duration(p) -> float:
     if k not in transcoder.durations:
         src, prot = _video_src(p)
         try:
-            transcoder.durations[k] = await asyncio.to_thread(
-                transcode.probe_duration, FFMPEG, src, prot, video.DEMUXER[p.ext])
+            if media_worker.enabled():
+                transcoder.durations[k] = await asyncio.to_thread(media_worker.request, "duration",
+                    lambda: storage.open(p.rel), ext=p.ext)
+            else:
+                transcoder.durations[k] = await asyncio.to_thread(
+                    transcode.probe_duration, FFMPEG, src, prot, video.DEMUXER[p.ext])
         except Exception:  # noqa: BLE001
             transcoder.durations[k] = None
         if len(transcoder.durations) > 5000:
@@ -3592,6 +3613,9 @@ async def vid_segment(request: Request, pid: str = PathParam(pattern=ID_RE),
     dem = video.DEMUXER[p.ext]
 
     def maker(i):
+        if media_worker.enabled():
+            return lambda: media_worker.request("segment", lambda: storage.open(p.rel),
+                                                ext=p.ext, index=i, duration=d, profile=profile)
         return lambda: transcode.segment(FFMPEG, src, prot, dem, i, d, profile)
     key = lambda i: (pid, int(p.mtime), p.size, profile, i)  # noqa: E731
     try:
@@ -3628,8 +3652,9 @@ async def vid_live(request: Request, pid: str = PathParam(pattern=ID_RE), q: str
         raise HTTPException(503, "pc")
     src, prot = _video_src(p)
     try:
-        data = await transcoder.get((pid, int(p.mtime), p.size, "live-" + q),
-                                    lambda: transcode.live_clip(FFMPEG, src, prot, video.DEMUXER[p.ext], q))
+        make = (lambda: media_worker.request("live", lambda: storage.open(p.rel), ext=p.ext, profile=q)) \
+            if media_worker.enabled() else (lambda: transcode.live_clip(FFMPEG, src, prot, video.DEMUXER[p.ext], q))
+        data = await transcoder.get((pid, int(p.mtime), p.size, "live-" + q), make)
     except ValueError:
         raise HTTPException(415) from None
     except Exception:  # noqa: BLE001

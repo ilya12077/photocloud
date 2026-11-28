@@ -1,0 +1,308 @@
+"""Isolated media decoder. The peer can read only the already opened source.
+No pickle, shell, filenames, URLs, credentials or filesystem commands cross IPC.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import math
+import os
+import re
+import socket
+import socketserver
+import struct
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+CHUNK = 256 * 1024
+MAX_RESULT = 32 * 1024 * 1024
+SOCKET = "/run/photocloud-media/worker.sock"
+
+
+def enabled():
+    return bool(os.environ.get("MEDIA_WORKER_SOCKET"))
+
+
+def _exact(sock, n):
+    out = bytearray()
+    while len(out) < n:
+        part = sock.recv(n - len(out))
+        if not part:
+            raise ConnectionError("media worker disconnected")
+        out.extend(part)
+    return bytes(out)
+
+
+def _send(sock, data):
+    sock.sendall(struct.pack("!I", len(data)) + data)
+
+
+def _recv(sock, maximum):
+    n = struct.unpack("!I", _exact(sock, 4))[0]
+    if n > maximum:
+        raise ValueError("oversized media IPC message")
+    return _exact(sock, n)
+
+
+def _json(sock, obj):
+    _send(sock, json.dumps(obj, allow_nan=False).encode("utf-8"))
+
+
+def request(op, opener, **args):
+    """Server side. No decoding here; read requests are bounded and path-free."""
+    from . import video
+    from .images import TooLarge
+    with opener() as source, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        size = source.seek(0, 2)
+        source.seek(0)
+        sock.settimeout(240)
+        sock.connect(os.environ["MEDIA_WORKER_SOCKET"])
+        _json(sock, {"op": op, "size": size, **args})
+        deadline = time.monotonic() + 240
+        budget = min(8 * 1024**3, size * 4 + 64 * 1024**2)
+        while True:
+            if time.monotonic() > deadline:
+                raise TimeoutError("media worker deadline")
+            msg = json.loads(_recv(sock, 8192))
+            if not isinstance(msg, dict):
+                raise ValueError("invalid media IPC")
+            if "read" in msg:
+                pos, count = msg["read"]
+                if (type(pos) is not int or type(count) is not int or
+                        not 0 <= pos <= size or not 0 <= count <= min(CHUNK, size-pos, budget)):
+                    raise ValueError("invalid media range")
+                budget -= count
+                source.seek(pos)
+                data = source.read(count)
+                if len(data) > count:
+                    raise ValueError("invalid read size")
+                _send(sock, data)
+                continue
+            if msg.get("ok") is True:
+                data = _recv(sock, MAX_RESULT if op not in ("info", "duration") else 8192)
+                if op in ("info", "duration"):
+                    return json.loads(data)
+                if op in ("image", "frame"):
+                    if args.get("fmt") == "webp":
+                        valid = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+                    else:
+                        valid = data[:2] == b"\xff\xd8"
+                    if not valid:
+                        raise ValueError("invalid image result")
+                return data
+            if msg.get("error") == "audio":
+                raise video.NoVideo("audio only")
+            if msg.get("error") == "too_large":
+                raise TooLarge()
+            if msg.get("error") == "unavailable":
+                raise ConnectionError("media source unavailable")
+            raise ValueError("media decoder failed")
+
+
+class RemoteFile:
+    def __init__(self, sock, size):
+        self.sock, self.size, self.pos = sock, size, 0
+        self.lock = threading.Lock()
+
+    def at(self, pos, count):
+        with self.lock:
+            _json(self.sock, {"read": [pos, count]})
+            return _recv(self.sock, count)
+
+    def seek(self, pos, whence=0):
+        self.pos = (0 if whence == 0 else self.pos if whence == 1 else self.size) + pos
+        if self.pos < 0:
+            raise ValueError("negative position")
+        return self.pos
+
+    def tell(self):
+        return self.pos
+
+    def read(self, n=-1):
+        left = max(0, self.size-self.pos)
+        n = left if n < 0 else min(n, left)
+        parts = bytearray()
+        while n:
+            data = self.at(self.pos, min(n, CHUNK))
+            if not data:
+                break
+            self.pos += len(data)
+            n -= len(data)
+            parts.extend(data)
+        return bytes(parts)
+
+
+@contextlib.contextmanager
+def video_source(source):
+    """FFmpeg gets a loopback-only HTTP Range endpoint in the worker namespace."""
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_HEAD(self):
+            self.serve(False)
+
+        def do_GET(self):
+            self.serve(True)
+
+        def serve(self, body):
+            if self.path != "/source":
+                self.send_error(404)
+                return
+            size = source.size
+            start, end, status = 0, size-1, 200
+            header = self.headers.get("Range")
+            if header:
+                match = re.fullmatch(r"bytes=(\d*)-(\d*)", header)
+                if not match or not any(match.groups()):
+                    self.send_error(416)
+                    return
+                a, b = match.groups()
+                start = int(a) if a else max(0, size-int(b))
+                end = min(int(b), size-1) if a and b else size-1
+                status = 206
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            self.send_response(status)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end-start+1))
+            self.send_header("Connection", "close")
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            if body:
+                try:
+                    while start <= end:
+                        data = source.at(start, min(CHUNK, end-start+1))
+                        if not data:
+                            break
+                        self.wfile.write(data)
+                        start += len(data)
+                except (OSError, ValueError):
+                    pass
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=http.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{http.server_port}/source"
+    finally:
+        http.shutdown()
+        http.server_close()
+        thread.join()
+
+
+def process(source, msg):
+    from . import geo, images, transcode, video
+    op = msg["op"]
+    ext = msg.get("ext", "")
+    if op in ("image", "info"):
+        limit = int(msg["limit"])
+        if not 0 < limit <= 1024**3:
+            raise ValueError("invalid decode limit")
+        if op == "info":
+            head = source.read(512*1024) if ext in (".heic", ".heif") else images.read_head(source)
+            info = geo.exif_info(head)
+            if ext in (".heic", ".heif") and "camera" not in info and "lat" not in info and source.size > len(head):
+                try:
+                    info = geo.exif_info(head + images.read_limited(source, max(0, limit-len(head))))
+                except images.TooLarge:
+                    pass
+            return json.dumps(info, allow_nan=False).encode()
+        box, quality, fmt = int(msg["box"]), int(msg["quality"]), msg["fmt"]
+        if not 1 <= box <= 8192 or not 1 <= quality <= 100 or fmt not in ("jpeg", "webp"):
+            raise ValueError("invalid image options")
+        if msg.get("embedded") and ext in (".jpg", ".jpeg"):
+            head = images.read_head(source)
+            im = images.embedded_jpeg(head, box)
+            if im is not None:
+                return images.finish(im, box, quality, fmt, None, time.perf_counter())
+            source.seek(0)
+        data = images.read_limited(source, limit)
+        if msg.get("embedded") and ext in (".heic", ".heif"):
+            im = images.embedded_heic(data, box)
+            if im is not None:
+                return images.finish(im, box, quality, fmt, None, time.perf_counter())
+        return images.render(data, box, quality, fmt)
+    if op not in ("frame", "duration", "segment", "live") or ext not in video.DEMUXER:
+        raise ValueError("unsupported operation")
+    ffmpeg = video.find_ffmpeg("")
+    if not ffmpeg:
+        raise ValueError("missing ffmpeg")
+    dem = video.DEMUXER[ext]
+    with video_source(source) as src:
+        prot = "http,tcp"
+        if op == "duration":
+            return json.dumps(transcode.probe_duration(ffmpeg, src, prot, dem), allow_nan=False).encode()
+        if op == "segment":
+            index, duration, profile = int(msg["index"]), float(msg["duration"]), msg["profile"]
+            if not 0 <= index <= 100000 or not math.isfinite(duration) or duration <= 0 or profile not in transcode.PROFILES:
+                raise ValueError("invalid segment")
+            return transcode.segment(ffmpeg, src, prot, dem, index, duration, profile)
+        if op == "live":
+            return transcode.live_clip(ffmpeg, src, prot, dem, msg["profile"])
+        box, quality, fmt = int(msg["box"]), int(msg["quality"]), msg["fmt"]
+        if not 1 <= box <= 8192 or not 1 <= quality <= 100 or fmt not in ("jpeg", "webp"):
+            raise ValueError("invalid frame options")
+        return images.render(video.frame(ffmpeg, src, prot, ext, box, 90), box, quality, fmt)
+
+
+class Handler(socketserver.BaseRequestHandler):
+    def handle(self):
+        from . import images, video
+        sock = self.request
+        sock.settimeout(240)
+        try:
+            msg = json.loads(_recv(sock, 8192))
+            size = msg["size"]
+            if type(size) is not int or size < 0:
+                raise ValueError("invalid file size")
+            result = process(RemoteFile(sock, size), msg)
+            if len(result) > MAX_RESULT:
+                raise ValueError("oversized result")
+            _json(sock, {"ok": True})
+            _send(sock, result)
+        except Exception as exc:
+            code = ("audio" if isinstance(exc, video.NoVideo) else "too_large" if isinstance(exc, images.TooLarge)
+                    else "unavailable" if isinstance(exc, (ConnectionError, TimeoutError)) else "invalid")
+            with contextlib.suppress(OSError):
+                _json(sock, {"error": code})
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+    slots = threading.BoundedSemaphore(3)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(timeout=240):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+
+def main():
+    path = os.environ.get("MEDIA_WORKER_SOCKET", SOCKET)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    with Server(path, Handler) as server:
+        os.chmod(path, 0o600)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
