@@ -337,6 +337,16 @@ class PCUploadImportTests(unittest.TestCase):
             self.move(self.root, item, "Photos")
         self.assertFalse((self.root / "Photos/first.jpg").exists())
 
+    def test_executable_and_mismatched_names_rejected_on_pc(self):
+        for name in ("run.exe", "launch.cmd", "run.ps1", "CON.jpg"):
+            item = self.item(name=name)
+            with self.assertRaises(ValueError):
+                self.move(self.root, item, "Photos")
+        item = self.item()
+        item["name"] = "different.jpg"
+        with self.assertRaises(ValueError):
+            self.move(self.root, item, "Photos")
+
     def test_path_traversal_prevents_copy(self):
         item = self.item()
         with self.assertRaises(ValueError):

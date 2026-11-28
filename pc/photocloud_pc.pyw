@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.11"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.12"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "Photocloud — удаление"
@@ -648,6 +648,16 @@ def apply_restored(root: Path, item: dict) -> bool:
 
 
 
+def decode_upload_preview(raw):
+    """Только маленькие серверные JPEG/WebP; оригинал никогда не декодируется здесь."""
+    if not raw or len(raw) > 2 * 1024 * 1024:
+        raise ValueError("недопустимый размер превью")
+    with Image.open(io.BytesIO(raw), formats=("JPEG", "WEBP")) as im:
+        if max(im.size) > 2048 or min(im.size) < 1:
+            raise ValueError("недопустимое разрешение превью")
+        return im.convert("RGB")
+
+
 def import_uploaded(root: Path, item: dict, destination_folder: str = "") -> str:
     """Без перезаписи импортировать подтверждённую сервером копию из Restored.
 
@@ -667,7 +677,17 @@ def import_uploaded(root: Path, item: dict, destination_folder: str = "") -> str
     parts = safe_rel(staged)
     if len(parts) != 3 or parts[0] != "PhotoCloud-Uploads" or parts[1] != ident:
         raise ValueError("копия не в служебной папке загруженных")
-    safe_rel(name)  # имя без слешей или двоеточий
+    # Сервер не является источником доверия для путей и типов файлов.
+    if safe_rel(name) != [name] or parts[2] != name:
+        raise ValueError("имя файла не совпадает с манифестом")
+    if os.path.splitext(name)[1].lower() not in {
+        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif",
+        ".mp4", ".mov", ".m4v", ".3gp", ".webm", ".mts", ".m2ts", ".avi", ".mpg", ".mpeg", ".vob"
+    }:
+        raise ValueError("разрешены только фото и видео")
+    if (name.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", "CLOCK$"}
+            or re.fullmatch(r"(?i)(COM|LPT)[0-9¹²³](?:\..*)?", name)):
+        raise ValueError("недопустимое имя файла")
     digest = item.get("sha", "")
     size = item.get("size")
     if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
@@ -1102,7 +1122,7 @@ class App:
         raw = self.up_thumbs.get(ident)
         if raw and Image is not None and ImageTk is not None:
             try:
-                im = Image.open(io.BytesIO(raw))
+                im = decode_upload_preview(raw)
                 im.thumbnail((THUMB, THUMB))
                 picture = ImageTk.PhotoImage(im)
             except (OSError, ValueError):
@@ -1209,7 +1229,7 @@ class App:
             def show():
                 if raw and Image is not None and ImageTk is not None:
                     try:
-                        im = Image.open(io.BytesIO(raw))
+                        im = decode_upload_preview(raw)
                         im.thumbnail((self.root.winfo_screenwidth()-80, self.root.winfo_screenheight()-160))
                         photo = ImageTk.PhotoImage(im)
                         label.configure(image=photo, text="")
@@ -1365,7 +1385,7 @@ class App:
                     self.up_preview.configure(text="Превью недоступно")
                     return
                 try:
-                    img = Image.open(io.BytesIO(raw))
+                    img = decode_upload_preview(raw)
                     img.thumbnail((200, 130))
                     self._up_preview_img = ImageTk.PhotoImage(img)
                     self.up_preview.configure(image=self._up_preview_img, text="")

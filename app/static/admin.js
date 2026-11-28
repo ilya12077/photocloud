@@ -416,10 +416,12 @@ async function loadSecurity() {
 
 const gb = (b) => (b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' ГБ' : mb(b));
 // скорость чтения с ПК — в битах, как у сети: 320 Мбит/с, 1,2 Гбит/с
-function mbit(bps) {
-  const m = bps * 8 / 1e6;
-  return m >= 1000 ? `${(m / 1000).toFixed(1).replace('.', ',')} Гбит/с` : `${m < 10 ? m.toFixed(1).replace('.', ',') : Math.round(m)} Мбит/с`;
+function formatBitrate(bytesPerSecond) {
+  const bits = Math.max(0, Number(bytesPerSecond) || 0) * 8;
+  const mb = bits >= 1e6;
+  return (bits / (mb ? 1e6 : 1e3)).toLocaleString('ru', {maximumFractionDigits: 1}) + (mb ? ' Мбит/с' : ' кбит/с');
 }
+const mbit = formatBitrate;
 function leftTime(sec) {
   if (sec < 60) return 'меньше минуты';
   const m = Math.round(sec / 60);
@@ -472,7 +474,7 @@ function ago(ts) {
 setInterval(() => { for (const e of document.querySelectorAll('[data-ago]')) e.textContent = ago(+e.dataset.ago); }, 1000);
 const BK_STATE = { copying: 'копирует', restoring: 'восстанавливает файл на сервере', disk_full: 'мало места на диске', done: 'всё скопировано', paused: 'пауза', pc_off: 'ждёт включения ПК', waiting: 'ждёт хешей', error: 'ошибка', confirm: 'ждёт подтверждения удалений' };
 
-const mbs = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1).replace('.', ',') + ' МБ/с' : Math.round(b / 1024) + ' КБ/с');
+const mbs = formatBitrate;
 async function loadPc() {
   const r = await act(() => api('/api/admin/pc')); if (!r) return;
   if (unchanged('pc', r)) return;

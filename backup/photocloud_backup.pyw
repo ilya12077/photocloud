@@ -76,7 +76,7 @@ try:
 except ImportError:
     Image = ImageDraw = None
 
-VERSION = "1.4.8"           # по этой строке клиент сравнивает себя с версией на GitHub
+VERSION = "1.4.9"           # по этой строке клиент сравнивает себя с версией на GitHub
 AUTOSTART_DELAY = 30        # с: пауза перед стартом при автозапуске (--tray)
 DEPS = (("httpx", "httpx>=0.27"), ("pystray", "pystray>=0.19"), ("PIL", "pillow>=10"))
 log = logging.getLogger("pcbackup")
@@ -599,6 +599,13 @@ def parallel_of(cfg) -> int:
 def plural(n: int, one: str, few: str, many: str) -> str:
     m10, m100 = n % 10, n % 100
     return one if m10 == 1 and m100 != 11 else few if 2 <= m10 <= 4 and not 12 <= m100 <= 14 else many
+
+
+def bitrate(n: float) -> str:
+    bits = max(0, n) * 8
+    mb = bits >= 1_000_000
+    value = bits / (1_000_000 if mb else 1_000)
+    return f"{value:.1f}".rstrip("0").rstrip(".").replace(".", ",") + (" Мбит/с" if mb else " кбит/с")
 
 
 def human(n: float) -> str:
@@ -1500,7 +1507,7 @@ class Engine(threading.Thread):
                 return
             shown, dt = now, now - t0
             sp = (done_b + cur) / dt if dt >= 1 else 0
-            tail = f" · {human(sp)}/с · осталось ≈ {eta((total_b - done_b - cur) / sp)}" if sp else ""
+            tail = f" · {bitrate(sp)} · осталось ≈ {eta((total_b - done_b - cur) / sp)}" if sp else ""
             self._set(detail=f"Сверяю папку бэкапа: хеши файлов не из базы — {num(i)} из {num(len(check))}, "
                              f"{human(done_b + cur)} из {human(total_b)}{tail}")
 
@@ -2754,7 +2761,7 @@ class App:
             if s["bytes"]:
                 t += f" · {100 * s['have_bytes'] // s['bytes']}%"
             if s["speed"]:
-                t += f" · {human(s['speed'])}/с"
+                t += f" · {bitrate(s['speed'])}"
         elif state in ("done", "waiting") and s["files"]:
             t += f" · {num(s['have_files'])} из {num(s['files'])}"
         return "Бэкап: " + t
@@ -2790,7 +2797,7 @@ class App:
         else:
             self.v_current.set("")
         if state == "copying" and s["speed"] > 0:
-            self.v_speed.set(f"Скорость: {human(s['speed'])}/с · осталось ≈ {eta(s['left_bytes'] / s['speed'])}"
+            self.v_speed.set(f"Скорость: {bitrate(s['speed'])} · осталось ≈ {eta(s['left_bytes'] / s['speed'])}"
                              + (f" · ошибок: {s['errors']}" if s["errors"] else ""))
         elif s["left_files"] and state != "done":
             self.v_speed.set(f"Осталось: {num(s['left_files'])} файлов, {human(s['left_bytes'])}"
@@ -2823,7 +2830,7 @@ class App:
             pace = ""
             if not s["paused"] and now - vs[0][0] >= 3 and done_b > vs[0][1]:
                 sp = (done_b - vs[0][1]) / (now - vs[0][0])
-                pace = f" · {human(sp)}/с · осталось ≈ {eta((s['verify_bytes_total'] - done_b) / sp)}"
+                pace = f" · {bitrate(sp)} · осталось ≈ {eta((s['verify_bytes_total'] - done_b) / sp)}"
             self.v_verify.set(f"Проверка хешей: {num(s['verify_done'])} из {num(s['verify_total'])} файлов, "
                               f"{human(done_b)} из {human(s['verify_bytes_total'])}{cur}{pace}{paused}{bad}")
         elif s["verify_last"]:

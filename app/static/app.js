@@ -644,6 +644,11 @@ async function upSendOne(file, folder, signal, onProgress, allowLarger = false, 
     UP.activeId = null;
   }
 }
+function formatBitrate(bytesPerSecond) {
+  const bits = Math.max(0, Number(bytesPerSecond) || 0) * 8;
+  const mb = bits >= 1e6;
+  return (bits / (mb ? 1e6 : 1e3)).toLocaleString('ru', {maximumFractionDigits: 1}) + (mb ? ' Мбит/с' : ' кбит/с');
+}
 function upByteSize(n) {
   if (!Number.isFinite(n)) return '?';
   if (n >= 1024 ** 3) return (n / (1024 ** 3)).toFixed(2) + ' ГиБ';
@@ -715,7 +720,7 @@ function upProgressTracker(totalBytes) {
     $('up-progress-stats').textContent =
       'Передано ' + upByteSize(sent) + ' из ' + upByteSize(total) +
       ' · осталось ' + upByteSize(left) +
-      ' · скорость ' + (speed > 0 && !checking ? upByteSize(speed) + '/с' : '—') +
+      ' · скорость ' + (speed > 0 && !checking ? formatBitrate(speed) : '—') +
       ' · время до конца ' + (checking ? 'проверка файла' : speed > 0 ? '≈ ' + upEta(left / speed) : 'вычисляется');
   }
   return {
@@ -951,7 +956,7 @@ async function poll(delay) {
     banner('Список файлов обновился', 'Показать', async () => { st.newVersion = null; banner(null); await loadLibrary(); });
   } else if (s.bg) {
     // фоновый подсчёт или проверка хешей (только админу) — читают файлы с ПК, эскизы медленнее
-    const b = s.bg, sp = b.speed ? ` · ${Math.round(b.speed * 8 / 1e6)} Мбит/с` + (b.eta ? ` · осталось ≈ ${leftTime(b.eta)}` : '') : '';
+    const b = s.bg, sp = b.speed ? ` · ${formatBitrate(b.speed)}` + (b.eta ? ` · осталось ≈ ${leftTime(b.eta)}` : '') : '';
     banner(`${b.kind === 'verify' ? 'Проверка хешей' : 'Считаю хеши для бэкапа'}: ${b.done.toLocaleString('ru')} из ${b.total.toLocaleString('ru')}${sp}`,
       'Остановить', () => api(`/api/admin/backup/${b.kind === 'verify' ? 'verify' : 'hashes'}/stop`, { method: 'POST' }));
     next = 3000;
