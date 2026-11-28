@@ -35,6 +35,13 @@ class IsolatedMediaTests(unittest.TestCase):
                     info = media_worker.request("info", lambda: io.BytesIO(data),
                         ext=".jpg", limit=1024**2)
                     self.assertEqual(info["width"], 320)
+                    self.assertIsNone(media_worker.request("taken", lambda: io.BytesIO(data), ext=".jpg", tz="UTC"))
+                    import datetime, struct
+                    ts = 1700000000
+                    seconds = int(ts - datetime.datetime(1904, 1, 1, tzinfo=datetime.timezone.utc).timestamp())
+                    mvhd = struct.pack(">I4sII", 16, b"mvhd", 0, seconds)
+                    raw = struct.pack(">I4s", 8+len(mvhd), b"moov") + mvhd
+                    self.assertEqual(media_worker.request("taken", lambda: io.BytesIO(raw), ext=".mp4", tz="UTC"),ts)
                     with self.assertRaises(ValueError):
                         media_worker.request("shell", lambda: io.BytesIO(data))
                 finally:

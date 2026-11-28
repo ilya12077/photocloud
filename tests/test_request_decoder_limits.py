@@ -1,13 +1,16 @@
 """Bounded signed requests and FFmpeg pipe output regressions."""
 import asyncio
 import sys
+import io
+from pathlib import Path
+import tempfile
 import subprocess
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
-from app import video
+from app import video, images, meta
 from test_offline import production_function
 
 
@@ -61,3 +64,41 @@ class DecoderLimitTests(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired):
             video._run([sys.executable,"-c","import time; time.sleep(20)"],.2)
         self.assertEqual(video._run([sys.executable,"-c","print('ok')"],5).returncode,0)
+
+
+    def test_image_encoding_buffer_rejects_before_growth(self):
+        with patch.object(images,"MAX_ENCODED_BYTES",4):
+            buffer=images.BoundedImageBuffer()
+            buffer.write(b"1234")
+            with self.assertRaises(images.TooLarge):
+                buffer.write(b"5")
+            self.assertEqual(buffer.getvalue(),b"1234")
+
+    def test_capture_date_routes_to_worker_without_local_parser(self):
+        from app import media_worker
+        with patch.object(media_worker,"enabled",return_value=True), \
+             patch.object(media_worker,"request",return_value=1700000000) as remote, \
+             patch.object(meta,"taken_at",side_effect=AssertionError("local parser")):
+            opener=Mock()
+            self.assertEqual(meta.read_taken(opener,".mp4",100,"UTC"),1700000000)
+            remote.assert_called_once_with("taken",opener,ext=".mp4",tz="UTC")
+            opener.assert_not_called()
+
+    def test_real_ffmpeg_frame_under_linux_limits(self):
+        ffmpeg = video.find_ffmpeg("")
+        if not ffmpeg:
+            self.skipTest("FFmpeg unavailable")
+        from PIL import Image
+        from app import transcode
+        with tempfile.TemporaryDirectory() as root:
+            clip=Path(root)/"test.mp4"
+            result=video.bounded_ffmpeg([ffmpeg,"-nostdin","-hide_banner","-loglevel","error",
+                "-f","lavfi","-i","color=c=red:s=64x48:d=2","-c:v","mpeg4","-threads","1",
+                str(clip)],20)
+            self.assertEqual(result.returncode,0,result.stderr.decode("utf-8","replace"))
+            frame=video.frame(ffmpeg,"file:"+str(clip),"file",".mp4",48,90)
+            with Image.open(io.BytesIO(frame)) as image:
+                self.assertEqual(max(image.size),48)
+            self.assertGreater(transcode.probe_duration(ffmpeg,"file:"+str(clip),"file","mov"),0)
+            if transcode.has_x264(ffmpeg):
+                self.assertGreater(len(transcode.segment(ffmpeg,"file:"+str(clip),"file","mov",0,2,"eco")),188)
