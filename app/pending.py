@@ -102,6 +102,40 @@ class PendingCatalogue:
                 con.execute("ROLLBACK")
                 raise
 
+    def commit_verified(self, ident, sha, destination, size, mtime):
+        """One durable transaction BEFORE changing anything on the PC."""
+        with self.db.mu:
+            con = self.db.con
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                receipt = con.execute("SELECT sha,destination FROM upload_receipts WHERE id=?", (ident,)).fetchone()
+                if receipt:
+                    if receipt != (sha,destination):
+                        raise ValueError("загрузка уже перенесена в другое место")
+                    con.execute("COMMIT")
+                    return
+                current = con.execute("SELECT sha,taken,info FROM upload_catalogue WHERE id=?", (ident,)).fetchone()
+                older = con.execute("SELECT sha,destination,size FROM upload_imports WHERE id=?", (ident,)).fetchone()
+                if current and current[0] != sha:
+                    raise ValueError("загрузка изменилась")
+                if not current and older != (sha,destination,size):
+                    raise ValueError("загрузка отсутствует")
+                if current:
+                    con.execute("""INSERT INTO upload_import_details VALUES(?,?,?,?)
+                        ON CONFLICT(id) DO UPDATE SET sha=excluded.sha,taken=excluded.taken,info=excluded.info""",
+                        (ident,sha,current[1],current[2]))
+                now = time.time()
+                con.execute("INSERT OR REPLACE INTO upload_imports VALUES(?,?,?,?,?,?)",
+                            (ident,sha,destination,size,mtime,now))
+                con.execute("INSERT INTO upload_receipts VALUES(?,?,?,?)",(ident,sha,destination,mtime))
+                self._drop(con,ident)
+                con.execute("INSERT OR IGNORE INTO archive_events VALUES(?,?,?,?,?,?)",
+                            (ident,now,"created","",destination,now))
+                con.execute("COMMIT")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
+
     def finish_import(self, ident, sha, destination, valid):
         """Move user metadata only after the destination has been verified."""
         source = state_path(ident, sha)

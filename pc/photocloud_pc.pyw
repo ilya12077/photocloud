@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.18"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.19"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -772,6 +772,83 @@ def import_uploaded(root: Path, item: dict, destination_folder: str = "") -> str
 
 
 
+# Durable journal of locally approved transfers. No server-provided command or
+# arbitrary path is executed. Scope binds a record to the configured archive.
+_upload_move_lock = threading.RLock()
+
+
+def upload_journal(cfg, item=None, destination=None, remove=False):
+    scope = json.dumps([cfg.server, cfg.client_id, cfg.root])
+    with closing(sqlite3.connect(app_dir() / "uploads.db")) as con, con:
+        con.execute("PRAGMA synchronous=FULL")
+        con.execute("""CREATE TABLE IF NOT EXISTS approved (
+            scope TEXT, id TEXT, item TEXT NOT NULL, destination TEXT,
+            PRIMARY KEY(scope,id))""")
+        if item is not None:
+            if remove:
+                con.execute("DELETE FROM approved WHERE scope=? AND id=?", (scope,item["id"]))
+            else:
+                con.execute("""INSERT INTO approved VALUES(?,?,?,?)
+                    ON CONFLICT(scope,id) DO UPDATE SET item=excluded.item,
+                    destination=COALESCE(excluded.destination,approved.destination)""",
+                    (scope,item["id"],json.dumps(item,ensure_ascii=False),destination))
+        return [(json.loads(raw),dst) for raw,dst in con.execute(
+            "SELECT item,destination FROM approved WHERE scope=?", (scope,))]
+
+
+def resume_upload(cfg, api, item, destination=None):
+    with _upload_move_lock:
+        approved = {i["id"]:(i,dst) for i,dst in upload_journal(cfg)}
+        saved = approved.get(item["id"])
+        if saved is not None:
+            if saved[0]["sha"] != item["sha"]:
+                raise ValueError("загрузка изменилась после подтверждения")
+            item, destination = saved
+        else:
+            upload_journal(cfg,item)
+        root = Path(cfg.root)
+        if destination is None:
+            destination = import_uploaded(root,item,item["folder"])
+            upload_journal(cfg,item,destination)
+        # Revalidate the exact local destination before replaying or deleting.
+        dst = restore_path(root,destination)
+        if dst.stat().st_size != item["size"] or restore_digest(dst) != item["sha"]:
+            raise ValueError("файл в галерее изменился; временная копия сохранена")
+        response = api.call("POST","/api/pc/uploads/complete",
+                            {"id":item["id"],"destination":destination})
+        if response.status_code != 200:
+            raise ServerError(_err(response))
+        # Never delete a replacement source, or the only valid copy.
+        if dst.stat().st_size != item["size"] or restore_digest(dst) != item["sha"]:
+            raise ValueError("файл в галерее изменился после подтверждения")
+        parts = safe_rel(item["staged"])
+        if parts != ["PhotoCloud-Uploads",item["id"],item["name"]]:
+            raise ValueError("неверный путь временной копии")
+        try:
+            src = restore_path(root,item["staged"],restored=True)
+        except FileNotFoundError:
+            pass  # previous run removed it after a valid ACK
+        else:
+            if src.stat().st_size != item["size"] or restore_digest(src) != item["sha"]:
+                raise ValueError("временная копия изменилась; не удаляем")
+            src.unlink()
+            try:
+                src.parent.rmdir()
+            except OSError:
+                pass
+        upload_journal(cfg,item,remove=True)
+        return destination
+
+
+def retry_approved_uploads(cfg,api):
+    with _upload_move_lock:
+        for item,destination in upload_journal(cfg):
+            try:
+                resume_upload(cfg,api,item,destination)
+            except Exception:
+                log.warning("перенос %s будет повторён после восстановления связи",item.get("id"),exc_info=True)
+
+
 # ======================================================================== обновление с GitHub
 # Как у клиента бэкапа: последний коммит master, оттуда pc/photocloud_pc.pyw; если VERSION новее —
 # файл проверяется (компилируется), подменяет этот, программа перезапускается.
@@ -1261,6 +1338,8 @@ class App:
         def worker():
             items, folders, error = [], [], ""
             try:
+                if not self.busy:
+                    retry_approved_uploads(self.cfg,self.api)
                 r = self.api.call("GET", "/api/pc/uploads")
                 if r.status_code != 200:
                     raise ServerError(_err(r))
@@ -1485,16 +1564,7 @@ class App:
                 item = self.upload_by_id.get(ident)
                 if not item: continue
                 try:
-                    dst = import_uploaded(Path(self.cfg.root), item, item["folder"])
-                    r = self.api.call("POST", "/api/pc/uploads/complete",
-                                      {"id":item["id"],"destination":dst})
-                    if r.status_code != 200:
-                        raise ServerError(_err(r))
-                    # Только после подтверждения сервера удаляем копию из Restored.
-                    src = restore_path(Path(self.cfg.root), item["staged"], restored=True)
-                    src.unlink(missing_ok=True)
-                    try: src.parent.rmdir()
-                    except OSError: pass
+                    resume_upload(self.cfg,self.api,item)
                     done += 1
                 except Exception as exc:
                     log.exception("импорт загрузки %s", item["name"])

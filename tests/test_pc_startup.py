@@ -239,11 +239,16 @@ class UploadedFilesStartupTests(unittest.TestCase):
             app.up_tree.selection.return_value = (ident,)
             cls = self.module["App"]
             with patch.object(self.module["messagebox"],"askyesno",return_value=True), \
-                 patch.object(self.module["messagebox"],"showinfo"):
+                 patch.object(self.module["messagebox"],"showinfo"), \
+                 patch.dict(os.environ,{"USERPROFILE":directory,"XDG_CONFIG_HOME":directory}):
                 cls._up_move(app)
                 self.assertTrue(source.exists(), "must not delete source before ACK")
                 self.assertEqual((root/"Album"/"photo.jpg").read_bytes(),data)
-                cls._up_move(app)
+                # Reload the client module, opening the same on-disk journal.
+                restarted = runpy.run_path(str(ROOT / "pc/photocloud_pc.pyw"))
+                self.assertEqual(len(restarted["upload_journal"](cfg)),1)
+                restarted["retry_approved_uploads"](cfg,api)
+                self.assertEqual(restarted["upload_journal"](cfg),[])
             self.assertFalse(source.exists())
             self.assertEqual([x.name for x in (root/"Album").iterdir()],["photo.jpg"])
             self.assertEqual(calls[0][0],calls[1][0])

@@ -25,6 +25,7 @@ class UploadConnectionTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.db = DB(self.root / "server.db")
+        self.db.run("CREATE TABLE archive_events(id TEXT PRIMARY KEY,at REAL,kind TEXT,src TEXT,dst TEXT,received REAL)")
         self.addCleanup(self.db.con.close)
         self.cat = PendingCatalogue(self.db)
         self.data = b"original photo bytes"
@@ -38,7 +39,7 @@ class UploadConnectionTests(unittest.TestCase):
         queue = SimpleNamespace(mu=threading.RLock(),
                                 verified_list=Mock(side_effect=[ConnectionError("SMB reset"),[self.item]]))
         sync = production_function("app/main.py","_sync_pending",globals_={
-            "upload_queue":queue,"pending_catalogue":self.cat})
+            "upload_queue":queue,"pending_catalogue":self.cat,"db":self.db})
         with self.assertRaises(ConnectionError):
             sync()
         self.assertEqual(self.cat.items()[0]["taken"],123)
@@ -122,9 +123,36 @@ class UploadConnectionTests(unittest.TestCase):
             "Depends":lambda _:None,"require_pc":None,
             "_pc_json":lambda r:r.body,"run_in_threadpool":thread,
             "upload_queue":queue,"pending_catalogue":PendingCatalogue(reopened),
+            "re":__import__("re"),"db":reopened,
             "JSONResponse":lambda x:x,"no_store":lambda x:x,"HTTPException":HTTPException})
         self.assertTrue(asyncio.run(endpoint(req))["already"])
         req.body["destination"]="Album/other.jpg"
         with self.assertRaises(HTTPException) as failure:
             asyncio.run(endpoint(req))
         self.assertEqual(failure.exception.status_code,404)
+
+
+    def test_receipt_and_index_event_are_atomic_before_manifest_removal(self):
+        import sqlite3
+        ident,sha=self.item["id"],self.item["sha"]
+        dst="Album/pic.jpg"
+        self.cat.save_details(ident,sha,123,{"width":10})
+        self.db.starred_put("admin",[state_path(ident,sha)])
+        self.db.run("CREATE TRIGGER reject_event BEFORE INSERT ON archive_events BEGIN SELECT RAISE(ABORT,'crash'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.cat.commit_verified(ident,sha,dst,len(self.data),1700000000)
+        self.assertIsNone(self.cat.receipt(ident))
+        self.assertIsNotNone(self.cat.get(ident))
+        self.assertEqual(self.db.run("SELECT * FROM upload_imports"),[])
+        self.db.run("DROP TRIGGER reject_event")
+        self.cat.commit_verified(ident,sha,dst,len(self.data),1700000000)
+        restarted=DB(self.root/"server.db")
+        self.addCleanup(restarted.con.close)
+        cat=PendingCatalogue(restarted)
+        self.assertEqual(cat.receipt(ident),dst)
+        cat.remember([self.item],complete=True) # manifest survived server shutdown
+        self.assertEqual(cat.items(),[])
+        cat.commit_verified(ident,sha,dst,len(self.data),1700000000)
+        self.assertEqual(len(restarted.run("SELECT * FROM archive_events")),1)
+        self.assertEqual(len(restarted.run("SELECT * FROM upload_imports")),1)
+        self.assertIn(state_path(ident,sha),restarted.starred_load()["admin"])
