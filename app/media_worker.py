@@ -11,6 +11,7 @@ import os
 import re
 import socket
 import socketserver
+import signal
 import struct
 import threading
 import time
@@ -66,8 +67,10 @@ def request(op, opener, **args):
         deadline = time.monotonic() + 240
         budget = min(8 * 1024**3, size * 4 + 64 * 1024**2)
         while True:
-            if time.monotonic() > deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise TimeoutError("media worker deadline")
+            sock.settimeout(remaining)
             msg = json.loads(_recv(sock, 8192))
             if not isinstance(msg, dict):
                 raise ValueError("invalid media IPC")
@@ -84,7 +87,7 @@ def request(op, opener, **args):
                 _send(sock, data)
                 continue
             if msg.get("ok") is True:
-                data = _recv(sock, MAX_RESULT if op not in ("info", "duration") else 8192)
+                data = _recv(sock, MAX_RESULT if op not in ("info", "duration", "taken") else 8192)
                 if op == "info":
                     value = json.loads(data)
                     if not isinstance(value, dict):
@@ -103,6 +106,13 @@ def request(op, opener, **args):
                             and -90 <= lat <= 90 and -180 <= lon <= 180):
                         clean.update(lat=lat, lon=lon)
                     return clean
+                if op == "taken":
+                    value = json.loads(data)
+                    from . import meta
+                    if value is not None and (type(value) not in (int,float) or not math.isfinite(value)
+                            or meta._plausible(value) is None):
+                        raise ValueError("invalid capture time")
+                    return value
                 if op == "duration":
                     value = json.loads(data)
                     if value is not None and (type(value) not in (int, float)
@@ -235,13 +245,17 @@ def video_source(source):
 
 
 def process(source, msg):
-    from . import geo, images, transcode, video
+    from . import geo, images, transcode, video, meta
     op = msg["op"]
     ext = msg.get("ext", "")
+    if op == "taken":
+        from zoneinfo import ZoneInfo
+        return json.dumps(meta.taken_at(source, ext, source.size, ZoneInfo(msg["tz"])), allow_nan=False).encode()
     if op in ("image", "info"):
         limit = int(msg["limit"])
         if not 0 < limit <= 1024**3:
             raise ValueError("invalid decode limit")
+        limit = min(limit, 256 * 1024**2)
         if op == "info":
             head = source.read(512*1024) if ext in (".heic", ".heif") else images.read_head(source)
             info = geo.exif_info(head)
@@ -294,6 +308,17 @@ class Handler(socketserver.BaseRequestHandler):
         from . import images, video
         sock = self.request
         sock.settimeout(240)
+        # One request per child: even a decoder stuck in native code is
+        # terminated by the kernel alarm, not just by an IPC read timeout.
+        import resource
+        limit = 1024 * 1024**2
+        _, hard = resource.getrlimit(resource.RLIMIT_AS)
+        if hard != resource.RLIM_INFINITY:
+            limit = min(limit, hard)
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.alarm(240)
         try:
             msg = json.loads(_recv(sock, 8192))
             size = msg["size"]
@@ -311,25 +336,12 @@ class Handler(socketserver.BaseRequestHandler):
                 _json(sock, {"error": code})
 
 
-class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
-    slots = threading.BoundedSemaphore(3)
-
-    def process_request(self, request, address):
-        if not self.slots.acquire(timeout=240):
-            self.shutdown_request(request)
-            return
-        try:
-            super().process_request(request, address)
-        except BaseException:
-            self.slots.release()
-            raise
-
-    def process_request_thread(self, request, address):
-        try:
-            super().process_request_thread(request, address)
-        finally:
-            self.slots.release()
+class Server(socketserver.ForkingMixIn, socketserver.UnixStreamServer):
+    # The parent has no decoder threads. Forked request processes have their
+    # own address-space limits and hard wall-clock deadline, and are reaped.
+    max_children = 2
+    request_queue_size = 8
+    block_on_close = False
 
 
 def main():

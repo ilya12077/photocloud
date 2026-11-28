@@ -182,6 +182,16 @@ def embedded_heic(data: bytes, box: int):
         return None
 
 
+MAX_ENCODED_BYTES = 32 * 1024 * 1024
+
+
+class BoundedImageBuffer(io.BytesIO):
+    def write(self, data):
+        if self.tell() + len(data) > MAX_ENCODED_BYTES:
+            raise TooLarge("encoded image exceeds output limit")
+        return super().write(data)
+
+
 def finish(im, box: int, quality: int, fmt: str, tm: dict | None, t_decoded: float) -> bytes:
     """Уменьшение + сжатие уже декодированной картинки."""
     t1 = t_decoded
@@ -195,7 +205,7 @@ def finish(im, box: int, quality: int, fmt: str, tm: dict | None, t_decoded: flo
         im = im.convert("RGB")
     t2 = time.perf_counter()
     def encode(q: int) -> bytes:
-        out = io.BytesIO()
+        out = BoundedImageBuffer()
         if fmt == "webp":
             # эскизы: method 2; превью (крупные): method 0 — почти вдвое быстрее, размер тот же
             im.save(out, "WEBP", quality=q, method=2 if box <= 1000 else 0)
@@ -244,6 +254,8 @@ def decode(data: bytes, box: int, tm: dict | None = None):
             raise Image.DecompressionBombError(f"{w}x{h} — слишком большое изображение")
         req = (box, max(1, box * h // w)) if w >= h else (max(1, box * w // h), box)
         im.draft("RGB", req)
+        if im.width * im.height > MAX_FULL_PIXELS:
+            raise Image.DecompressionBombError("decoded image exceeds pixel limit")
         im = ImageOps.exif_transpose(im)
         im.load()
         if tm is not None:

@@ -38,7 +38,7 @@ class _Buf:
         if end > self.limit:
             return False
         while len(self.b) < end:
-            chunk = self.f.read(max(end - len(self.b), 16384))
+            chunk = self.f.read(min(self.limit-len(self.b), max(end - len(self.b), 16384)))
             if not chunk:
                 return False
             self.b += chunk
@@ -285,3 +285,14 @@ def taken_at(f, ext: str, size: int, tz: ZoneInfo) -> float | None:
         return None
     # OSError (обрыв SMB и т.п.) пробрасываем: это «не смогли прочитать», а не «даты нет»
     return None
+
+
+def read_taken(opener, ext, size, tz):
+    """Use the same decoder boundary as previews whenever configured."""
+    if not needs_scan(ext):
+        return None
+    from . import media_worker
+    if media_worker.enabled():
+        return media_worker.request("taken", opener, ext=ext, tz=str(tz))
+    with opener() as f:
+        return taken_at(f, ext, size, tz)

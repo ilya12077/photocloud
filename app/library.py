@@ -524,8 +524,7 @@ class Library:
         failures = 0
 
         def one(p: Photo):
-            with storage.open(p.rel) as f:
-                return p, meta.taken_at(f, p.ext, p.size, self.tz)
+            return p, meta.read_taken(lambda: storage.open(p.rel), p.ext, p.size, self.tz)
 
         with ThreadPoolExecutor(self.meta_threads, thread_name_prefix="meta") as ex:
             futs = [ex.submit(one, p) for p in todo]

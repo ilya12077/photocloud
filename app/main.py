@@ -2211,8 +2211,7 @@ _pending_info_tasks = {}
 
 
 def _read_pending_details(ident, p):
-    with _pending_open(ident) as f:
-        taken = meta.taken_at(f, p.ext, p.size, S.tz) or 0
+    taken = meta.read_taken(lambda: _pending_open(ident), p.ext, p.size, S.tz) or 0
     info = {} if p.video else _info_from_file(p, opener=lambda: _pending_open(ident))
     return taken, info
 
