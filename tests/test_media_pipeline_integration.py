@@ -311,3 +311,48 @@ class MediaPipelineIntegrationTests(unittest.TestCase):
         self.addCleanup(reopened_thumbs.con.close)
         self.assertIsNotNone(reopened_thumbs.get(photo.cache_key(), self.kind("s")))
         self.assertIsNotNone(reopened.info_get(photo.cache_key()))
+
+
+    def test_interrupted_quarterly_verify_resumes_only_unchecked_files(self):
+        self.photo("one.jpg")
+        self.photo("two.jpg")
+        self.index()
+        self.tick()
+        self.drain()
+        self.db.kv_set("verify_last", time.time() - 90*86400 - 1)
+        reader = self.library.hash_reader
+        reads = []
+        disconnected = True
+
+        def intermittent(p, stop):
+            reads.append(p.rel)
+            if p.rel == "two.jpg" and disconnected:
+                raise ConnectionError("SMB disconnected during verification")
+            return reader(p, stop)
+
+        self.library.hash_reader = intermittent
+        self.verify_tick()
+        self.drain()
+        self.assertEqual(self.library.verify_state, "error")
+        since = self.db.kv_get("verify_since")
+        self.assertIsNotNone(since)
+        self.assertEqual(set(self.db.hashes_unchecked(float(since))), {self.key("two.jpg")})
+        self.assertCountEqual(reads, ["one.jpg", "two.jpg"])
+
+        self.clock.offset += 61
+        self.verify_tick()
+        self.drain()
+        self.assertCountEqual(reads, ["one.jpg", "two.jpg"])
+        disconnected = False
+        self.index()
+        self.clock.offset += 61
+        self.verify_tick()
+        self.drain()
+        self.assertEqual(self.library.verify_state, "done")
+        self.assertEqual(self.db.hashes_unchecked(float(since)), {})
+        self.assertEqual(reads.count("one.jpg"), 1)
+        self.assertEqual(reads.count("two.jpg"), 2)
+        self.clock.offset += 61
+        self.verify_tick()
+        self.assertIsNone(self.db.kv_get("verify_since"))
+        self.assertGreater(float(self.db.kv_get("verify_last")), float(since))
