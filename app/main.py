@@ -1451,6 +1451,8 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
             current = upload_queue.get(ident)
             if current and current["sha"] != item["sha"]:
                 raise ValueError("состояние загрузки изменилось")
+            if current and not pending_catalogue.get(ident) and pending_catalogue.receipt(ident) is None:
+                pending_catalogue.remember([current])
             if ident in pending_catalogue.marks():
                 raise ValueError("снимите пометку на удаление перед переносом")
             pending_catalogue.commit_verified(ident, item["sha"], destination, total, int(stamp[1]))

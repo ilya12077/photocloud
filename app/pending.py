@@ -118,6 +118,8 @@ class PendingCatalogue:
                 older = con.execute("SELECT sha,destination,size FROM upload_imports WHERE id=?", (ident,)).fetchone()
                 if current and current[0] != sha:
                     raise ValueError("загрузка изменилась")
+                if con.execute("SELECT 1 FROM upload_delete_marks WHERE id=? AND sha=?", (ident,sha)).fetchone():
+                    raise ValueError("снимите пометку на удаление перед переносом")
                 if not current and older != (sha,destination,size):
                     raise ValueError("загрузка отсутствует")
                 if current:

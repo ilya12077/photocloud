@@ -336,7 +336,7 @@ class UploadedFilesStartupTests(unittest.TestCase):
         self.assertNotIn("self.up_folder_box", source)
         self.assertNotIn("self.up_folder.get()", source)
         self.assertNotIn("def _up_new_folder(", source)
-        self.assertIn('item, item["folder"]', source)
+        self.assertIn('import_uploaded(root,item,item["folder"])', source)
         self.assertIn("self.up_groups", source)
         self.assertIn("self.up_headers", source)
 

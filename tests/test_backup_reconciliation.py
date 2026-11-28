@@ -106,7 +106,8 @@ class ReconciliationTests(unittest.TestCase):
             payload=zlib.compress(data)
             return b"\x01"+len(payload).to_bytes(4,"big")+payload
         import random
-        a,b = random.Random(17).randbytes(64*1024),b"second"*100
+        rng = random.Random(17)
+        a,b = rng.randbytes(48*1024),rng.randbytes(48*1024)
         first,second = frame(a),frame(b)
         starts = []
         def reply(req):
@@ -115,7 +116,7 @@ class ReconciliationTests(unittest.TestCase):
             headers={"x-pc-frames":"1","x-start":str(offset)}
             if offset==0:
                 return httpx.Response(200,headers=headers,
-                    stream=Stream([first+second[:7]],interrupted=True))
+                    stream=Stream([first+second[:24*1024]],interrupted=True))
             self.assertEqual(offset,len(a))
             self.assertEqual(req.headers["range"],f"bytes={len(a)}-")
             return httpx.Response(206,headers=headers,stream=Stream([second]))
