@@ -87,6 +87,13 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS upload_imports (
         id TEXT PRIMARY KEY, sha TEXT NOT NULL, destination TEXT NOT NULL,
         size INTEGER NOT NULL, mtime INTEGER NOT NULL, created REAL NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS upload_catalogue (
+        id TEXT PRIMARY KEY, sha TEXT NOT NULL, manifest TEXT NOT NULL,
+        taken REAL, info TEXT)""",
+    """CREATE TABLE IF NOT EXISTS upload_receipts (
+        id TEXT PRIMARY KEY, sha TEXT NOT NULL, destination TEXT NOT NULL, mtime INTEGER NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS upload_import_details (
+        id TEXT PRIMARY KEY, sha TEXT NOT NULL, taken REAL, info TEXT)""",
     # избранное: у каждого пользователя своё
     """CREATE TABLE IF NOT EXISTS starred (
         user TEXT NOT NULL, path TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY (user, path))

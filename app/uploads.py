@@ -252,13 +252,15 @@ class UploadQueue:
                 self._abort_unlocked(ident)
                 raise
 
-    def _read_manifest(self, ident):
+    def _read_manifest(self, ident, strict=False):
         parent, _, _ = self._roots(ident, "x.jpg")
         path = parent / "manifest.json" if self.writer.local else parent + "\\manifest.json"
         try:
             with self._open_source(path) as f:
                 raw = f.read(8193)
-        except (FileNotFoundError, OSError):
+        except OSError as exc:
+            if strict and not is_missing(exc):
+                raise
             return None
         if len(raw) > 8192:
             return None
@@ -276,7 +278,7 @@ class UploadQueue:
         except (TypeError, KeyError, ValueError, json.JSONDecodeError):
             return None
 
-    def _list_received(self):
+    def _list_received(self, strict=False):
         if self.writer.local:
             base = self.writer.storage.root / "Restored" / UPLOAD_PREFIX
             if not base.exists():
@@ -287,15 +289,58 @@ class UploadQueue:
             base = self.writer.root + "\\" + UPLOAD_PREFIX
             try:
                 names = smb.listdir(base, **self.writer._kw)
-            except OSError:
+            except OSError as exc:
+                if strict and not is_missing(exc):
+                    raise
                 return []
+        if strict and len(names) > UPLOAD_MAX:
+            raise ValueError("неполный список загрузок")
         result = []
         for ident in names[:UPLOAD_MAX]:
             if ID_PATTERN.fullmatch(ident):
-                item = self._read_manifest(ident)
+                item = self._read_manifest(ident, strict=strict)
                 if item:
+                    if strict:
+                        try:
+                            self._check_received(item)
+                        except FileNotFoundError:
+                            continue
+                        except OSError as exc:
+                            if is_missing(exc):
+                                continue
+                            raise
+                        except ValueError:
+                            continue
                     result.append(item)
         return result
+
+    def verified_list(self):
+        # Не заменять прежний список при неполном SMB-обходе.
+        with self.mu:
+            items = self._list_received(strict=True)
+            self.received = {item["id"]: item for item in items}
+            self.last_refresh = time.monotonic()
+            return items
+
+    def _check_received(self, item):
+        import stat
+        parent, target, _ = self._roots(item["id"], item["name"])
+        if self.writer.local:
+            base = self.writer.storage.root / "Restored" / UPLOAD_PREFIX
+            if (base.is_symlink() or base.parent.is_symlink() or parent.is_symlink()
+                    or parent.resolve() != base.resolve() / item["id"]):
+                raise ValueError("путь загрузки изменился")
+            info = target.lstat()
+        else:
+            smb, kw = self.writer._smb, self.writer._kw
+            for path in (self.writer.root + "\\" + UPLOAD_PREFIX, parent):
+                if getattr(smb.stat(path, follow_symlinks=False, **kw), "st_file_attributes", 0) & 0x400:
+                    raise ValueError("путь загрузки изменился")
+            info = smb.stat(target, follow_symlinks=False, **kw)
+        if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
+                or info.st_size != item["size"] or abs(info.st_mtime - item["mtime"]) > 2):
+            raise ValueError("файл загрузки изменился")
+        return target
 
     def list(self, states=("ready",)):
         # Только подтверждённые, уже реально находящиеся на ПК файлы.
@@ -337,7 +382,7 @@ class UploadQueue:
         item = self.get(ident)
         if not item:
             raise FileNotFoundError("загрузка отсутствует")
-        _parent, target, _tmp = self._roots(item["id"], item["name"])
+        target = self._check_received(item)
         return item, self._open_source(target)
 
     def iter_media(self, ident, chunk_size=256*1024):

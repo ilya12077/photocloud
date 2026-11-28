@@ -1,0 +1,79 @@
+"""Server-side catalogue of confirmed uploads, never part of the backup index."""
+import json
+
+
+class PendingCatalogue:
+    def __init__(self, db):
+        self.db = db
+
+    def remember(self, items, complete=False):
+        items = [i for i in items if i["state"] == "ready"]
+        with self.db.mu:
+            con = self.db.con
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                for i in items:
+                    ident, sha = i["id"], i["sha"]
+                    if con.execute("SELECT 1 FROM upload_receipts WHERE id=?", (ident,)).fetchone():
+                        continue
+                    con.execute("DELETE FROM upload_previews WHERE id=? AND sha<>?", (ident, sha))
+                    con.execute("""INSERT INTO upload_catalogue(id,sha,manifest) VALUES(?,?,?)
+                        ON CONFLICT(id) DO UPDATE SET
+                        info=CASE WHEN sha=excluded.sha THEN info ELSE NULL END,
+                        taken=CASE WHEN sha=excluded.sha THEN taken ELSE NULL END,
+                        sha=excluded.sha, manifest=excluded.manifest""",
+                        (ident, sha, json.dumps(i, ensure_ascii=False)))
+                if complete:
+                    found = {i["id"] for i in items}
+                    for (ident,) in con.execute("SELECT id FROM upload_catalogue").fetchall():
+                        if ident not in found:
+                            self._drop(con, ident)
+                con.execute("COMMIT")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
+
+    @staticmethod
+    def _drop(con, ident):
+        con.execute("DELETE FROM upload_catalogue WHERE id=?", (ident,))
+        # An import may still need the old previews until the main index publishes.
+        if not con.execute("SELECT 1 FROM upload_imports WHERE id=?", (ident,)).fetchone():
+            con.execute("DELETE FROM upload_previews WHERE id=?", (ident,))
+
+    def drop(self, ident):
+        with self.db.mu:
+            self._drop(self.db.con, ident)
+
+    def get(self, ident):
+        rows = self.db.run("SELECT manifest,taken,info FROM upload_catalogue WHERE id=?", (ident,))
+        return self._item(rows[0]) if rows else None
+
+    @staticmethod
+    def _item(row):
+        item = json.loads(row[0])
+        item["taken"] = row[1]
+        item["info_ready"] = row[2] is not None
+        return item
+
+    def items(self):
+        return sorted((self._item(row) for row in self.db.run(
+            "SELECT manifest,taken,info FROM upload_catalogue")), key=lambda i: i["created"], reverse=True)
+
+    def details(self, ident, sha):
+        rows = self.db.run("SELECT taken,info FROM upload_catalogue WHERE id=? AND sha=?", (ident,sha))
+        return rows[0] if rows else (None,None)
+
+    def save_details(self, ident, sha, taken, info):
+        self.db.run("""UPDATE upload_catalogue SET taken=?,info=?
+            WHERE id=? AND sha=?""", (taken,json.dumps(info,ensure_ascii=False),ident,sha))
+
+    def receipt(self, ident):
+        rows = self.db.run("SELECT destination FROM upload_receipts WHERE id=?", (ident,))
+        return rows[0][0] if rows else None
+
+    def confirm(self, ident, sha, destination, size, mtime):
+        # Both entries survive restart. The receipt is written only after the
+        # PC manifest has been removed; an interrupted transfer can be retried.
+        self.db.run("INSERT OR REPLACE INTO upload_receipts VALUES(?,?,?,?)",
+                    (ident,sha,destination,mtime))
+        self.drop(ident)

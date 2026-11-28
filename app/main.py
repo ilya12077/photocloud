@@ -43,7 +43,9 @@ from .backup import TokenStore
 from .auth import USER_RE, LoginLimiter, Session, SessionStore, UserError, UserStore
 from .ha import HomeAssistant, clean
 from .images import LRUBytes, TooLarge, decode, embedded_heic, embedded_jpeg, finish, read_head, read_limited, render as _local_render
-from . import transcode, video, media_worker
+from . import transcode, video, media_worker, meta
+from .pending import PendingCatalogue
+from datetime import datetime
 from .google_auth import GoogleAuth, GoogleError
 from .yandex_auth import YandexAuth, YandexError
 from .passkeys import Passkeys, PasskeyError, rp_for
@@ -67,9 +69,11 @@ COOKIE = "__Host-pc_sess" if S.cookie_secure else "pc_sess"
 OAUTH_COOKIE = "__Host-pc_oauth" if S.cookie_secure else "pc_oauth"
 PK_COOKIE = "pc_pk"
 ID_RE = r"^[A-Za-z0-9_-]{8}$"
+MEDIA_ID_RE = r"^(?:[A-Za-z0-9_-]{8}|upload:[0-9a-f]{32})$"
 
 storage = make_storage(S)
 db = DB(S.data_dir / "photocloud.db")
+pending_catalogue = PendingCatalogue(db)
 db.run("CREATE TABLE IF NOT EXISTS archive_events(id TEXT PRIMARY KEY, at REAL, kind TEXT, src TEXT, dst TEXT, received REAL)")
 db.run("CREATE INDEX IF NOT EXISTS archive_events_received ON archive_events(received)")
 db.run("CREATE TABLE IF NOT EXISTS backup_deleted(path TEXT PRIMARY KEY, at REAL NOT NULL)")
@@ -878,6 +882,11 @@ async def _pc_watch() -> None:
             up = await PC.is_up()
             if up:
                 PC.wake_at = 0
+                try:
+                    pending = await _refresh_pending_catalogue()
+                    _queue_upload_previews(pending)
+                except (OSError, ValueError, ConnectionError, TimeoutError):
+                    log.debug("сверка каталога загрузок отложена")
                 dirty = bool(await run_in_threadpool(
                     db.run, "SELECT 1 FROM archive_events WHERE received > ? LIMIT 1", (library.built_at,)
                 ))
@@ -1307,7 +1316,7 @@ async def pc_changes(request: Request, _: dict = Depends(require_pc)):
 
 @app.get("/api/pc/uploads")
 async def pc_uploads(_: dict = Depends(require_pc)):
-    items = await run_in_threadpool(upload_queue.list, ("ready",))
+    items = await _refresh_pending_catalogue()
     _queue_upload_previews(items)
     return no_store(JSONResponse({
         "items": items,
@@ -1334,7 +1343,7 @@ async def pc_upload_discard(request: Request, _: dict = Depends(require_pc)):
             await on_pc(upload_queue.discard, item["id"], item["sha"], timeout=60)
             deleted.append(item["id"])
             try:
-                await run_in_threadpool(db.run, "DELETE FROM upload_previews WHERE id = ?", (item["id"],))
+                await run_in_threadpool(pending_catalogue.drop, item["id"])
             except Exception:
                 log.exception("не удалось удалить временный эскиз")
         except (ValueError, OSError, ConnectionError, TimeoutError) as exc:
@@ -1350,7 +1359,8 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
     ident, destination = body.get("id"), body.get("destination")
     item = await run_in_threadpool(upload_queue.get, ident)
     if not item:
-        if isinstance(destination, str) and upload_queue.done.get(ident) == destination:
+        if isinstance(destination, str) and (upload_queue.done.get(ident) == destination
+                or await run_in_threadpool(pending_catalogue.receipt, ident) == destination):
             return no_store(JSONResponse({"ok":True,"id":ident,"already":True}))
         raise HTTPException(404, "загрузка отсутствует")
     if item["state"] == "done" and item["destination"] == destination:
@@ -1369,8 +1379,9 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
     # Если фон ещё не успел подготовить эскиз, пробуем до удаления источника на ПК.
     try:
         await _pending_thumb(ident)
+        await _pending_details(ident)
     except Exception:
-        log.info("эскиз загрузки %s будет сформирован после переноса", ident)
+        log.info("недостающие результаты обработки %s будут сформированы после переноса", ident)
 
     def confirm():
         # Нельзя доверять одному ACK ПК: читаем получившийся оригинал
@@ -1389,6 +1400,9 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
         if stamp is None or stamp[0] != total:
             raise ValueError("файл после переноса отсутствует или изменился")
         # Фиксируем проверенный новый путь, прежде чем удалить манифест.
+        taken, info = pending_catalogue.details(ident, item["sha"])
+        db.run("INSERT OR REPLACE INTO upload_import_details VALUES(?,?,?,?)",
+               (ident, item["sha"], taken, info))
         db.run("INSERT OR REPLACE INTO upload_imports VALUES(?,?,?,?,?,?)",
                (ident, item["sha"], destination, total, int(stamp[1]), time.time()))
         try:
@@ -1397,6 +1411,7 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
             log.exception("перенос эскиза будет повторён при индексации")
         if not upload_queue.completed(ident, destination):
             raise ValueError("состояние загрузки изменилось")
+        pending_catalogue.confirm(ident, item["sha"], destination, total, int(stamp[1]))
     try:
         await on_pc(confirm, timeout=3600)
     except (ValueError, OSError) as e:
@@ -1626,11 +1641,15 @@ async def upload_folders(_: Session = Depends(require_admin)):
 
 @app.get("/api/upload/list")
 async def upload_list(_: Session = Depends(require_admin)):
-    if not await PC.is_up():
-        return no_store(JSONResponse({"items": []}))
-    items = await run_in_threadpool(upload_queue.list)
-    _queue_upload_previews(items)
-    return no_store(JSONResponse({"items": items}))
+    if await PC.is_up():
+        try:
+            await _refresh_pending_catalogue()
+        except (OSError, ValueError, ConnectionError, TimeoutError):
+            log.debug("каталог загрузок пока недоступен")
+    items = await run_in_threadpool(pending_catalogue.items)
+    if await PC.is_up():
+        _queue_upload_previews(items)
+    return no_store(JSONResponse({"items": await run_in_threadpool(_decorate_pending, items)}))
 
 
 def _upload_size_comparison(folder: str, name: str, size: int, pending=None) -> dict:
@@ -1769,6 +1788,7 @@ async def upload_finish(ident: str, request: Request, s: Session = Depends(requi
     except (ValueError, OSError, ConnectionError, TimeoutError) as e:
         await run_in_threadpool(upload_queue.cancel, ident, s.user)
         raise HTTPException(409, f"Не удалось закончить передачу на ПК: {e}") from None
+    await run_in_threadpool(pending_catalogue.remember, [item])
     _queue_upload_previews([item])
     audit("upload_finished", s.user, ip_of(request), f"{item['name']} -> {item['folder']}")
     bg(ha.notify("upload_received", f"PhotoCloud: файл «{clean(item['name'], 100)}» принят на ПК. "
@@ -1783,20 +1803,64 @@ async def upload_cancel(ident: str, s: Session = Depends(require_admin)):
     return no_store(JSONResponse({"ok":True}))
 
 
-async def _pending_photo(ident: str):
+def _pending_model(item, folder=0):
+    p = Photo("upload:" + item["id"], item["staged"], folder, item["name"],
+              item["size"], item["mtime"], Path(item["name"]).suffix.lower())
+    p.taken = item.get("taken") or 0
+    p.named = meta.name_date(p.name, S.tz) or 0
+    p.year = meta.folder_year((item["folder"] + "/" + p.name).lstrip("/")) or 0
+    if p.year:
+        p.year_ts = datetime(p.year, 1, 1, 12, tzinfo=S.tz).timestamp()
+    return p
+
+
+def _decorate_pending(items):
+    folders = {f: i for i, f in enumerate(sorted({item["folder"] for item in items}))}
+    photos = [_pending_model(item, folders[item["folder"]]) for item in items]
+    Library.pair_live(photos)
+    return [dict(item, date=int(p.date), flags=p.flags(), live=p.live)
+            for item, p in zip(items, photos)]
+
+
+_pending_refresh_lock = asyncio.Lock()
+_pending_refresh_at = 0.0
+
+
+def _sync_pending():
+    # Keep catalogue and manifest mutations in the same lock order.
+    with upload_queue.mu:
+        items = upload_queue.verified_list()
+        pending_catalogue.remember(items, complete=True)
+        return pending_catalogue.items()
+
+
+async def _refresh_pending_catalogue(force=False):
+    global _pending_refresh_at
+    if not await PC.is_up():
+        raise ConnectionError("pc")
+    async with _pending_refresh_lock:
+        if force or time.monotonic() - _pending_refresh_at > 15:
+            items = await on_pc(_sync_pending, timeout=120)
+            _pending_refresh_at = time.monotonic()
+            return items
+        return await run_in_threadpool(pending_catalogue.items)
+
+
+async def _pending_photo(ident: str, offline=False):
     if not re.fullmatch(r"[0-9a-f]{32}", ident):
         raise HTTPException(404)
-    if not await PC.is_up():
-        raise HTTPException(503, "pc")
-    try:
-        item = await on_pc(upload_queue.get, ident, timeout=30)
-    except (OSError, ConnectionError, TimeoutError):
-        raise HTTPException(503, "pc") from None
-    if not item or item["state"] != "ready":
+    item = await run_in_threadpool(pending_catalogue.get, ident)
+    if not item and await PC.is_up():
+        try:
+            await _refresh_pending_catalogue(force=True)
+            item = await run_in_threadpool(pending_catalogue.get, ident)
+        except (OSError, ValueError, ConnectionError, TimeoutError):
+            raise HTTPException(503, "pc") from None
+    if not item:
         raise HTTPException(404)
-    p = Photo("upload:" + ident, item["staged"], 0, item["name"],
-              item["size"], item["mtime"], Path(item["name"]).suffix.lower())
-    return item, p
+    if not offline and not await PC.is_up():
+        raise HTTPException(503, "pc")
+    return item, _pending_model(item)
 
 
 def _pending_video_src(ident):
@@ -1811,8 +1875,8 @@ def _pending_open(ident):
 def _save_upload_preview(ident, sha, kind, data):
     # Не записываем эскиз после удаления или завершения этой загрузки.
     with upload_queue.mu:
-        item = upload_queue.get(ident)
-        if item and item["state"] == "ready" and item["sha"] == sha:
+        item = pending_catalogue.get(ident)
+        if item and item["sha"] == sha:
             db.run("INSERT OR REPLACE INTO upload_previews VALUES(?,?,?,?)",
                    (ident, sha, kind, data))
 
@@ -1824,13 +1888,26 @@ def _promote_upload_preview(ident, sha, destination, size, mtime):
         return False
     data = rows[0][0]
     key = f"{destination}\0{size}\0{int(mtime)}"
-    small = render(data, S.thumb_small_size, S.thumb_quality, S.image_format)
+    rows_s = db.run("SELECT data FROM upload_previews WHERE id=? AND sha=? AND kind=?",
+                    (ident, sha, _pkind("s")))
+    small = rows_s[0][0] if rows_s else render(data, S.thumb_small_size, S.thumb_quality, S.image_format)
     if Path(destination).suffix.lower() in video.DEMUXER:
         db.vthumb_put(key, S.image_format, small)
     else:
         pthumbs.put(key, _pkind("t"), data)
         pthumbs.put(key, _pkind("s"), small)
     return True
+
+
+def _promote_upload_details(ident, sha, key):
+    rows = db.run("SELECT taken,info FROM upload_import_details WHERE id=? AND sha=?", (ident,sha))
+    if rows:
+        taken, info = rows[0]
+        if taken is not None:
+            library.cache.put(key, taken)
+            db.dates_put([(key, taken)])
+        if info is not None:
+            db.info_put(key, info)
 
 
 def _finish_upload_imports():
@@ -1842,10 +1919,23 @@ def _finish_upload_imports():
         if not p or p.size != size or int(p.mtime) != mtime:
             continue
         try:
+            # Повторно проверить оригинал, прежде чем привязывать результаты
+            # обработки: файл мог измениться между ACK и обходом индекса.
+            with storage.open(destination) as f:
+                actual = hashlib.file_digest(f, "sha256").hexdigest()
+            stamp = storage.file_stamp(destination)
+            if actual != sha or not stamp or stamp[0] != size or int(stamp[1]) != mtime:
+                log.warning("перенесённый файл изменился: %s", destination)
+                # Обычный индекс обработает новую версию; старый хеш не переносим.
+                db.run("DELETE FROM upload_import_details WHERE id=?", (ident,))
+                db.run("DELETE FROM upload_previews WHERE id=?", (ident,))
+                db.run("DELETE FROM upload_imports WHERE id=?", (ident,))
+                continue
             _promote_upload_preview(ident, sha, destination, size, mtime)
-            # У файла уже проверен SHA-256 после физического переноса.
+            _promote_upload_details(ident, sha, p.cache_key())
             db.hashes_put_many([(p.cache_key(), sha)])
             db.run("DELETE FROM upload_previews WHERE id=? AND sha=?", (ident, sha))
+            db.run("DELETE FROM upload_import_details WHERE id=?", (ident,))
             db.run("DELETE FROM upload_imports WHERE id=?", (ident,))
         except Exception:
             log.exception("не удалось завершить перенос эскиза %s", ident)
@@ -1876,16 +1966,62 @@ async def _warm_upload_previews():
     while _upload_warm_queue:
         ident = next(iter(_upload_warm_queue))
         _upload_warm_queue.pop(ident, None)
+        for kind in ("t", "s"):
+            try:
+                await _pending_thumb(ident, kind)
+            except Exception:
+                log.debug("фоновый эскиз %s пока недоступен", ident)
         try:
-            await _pending_thumb(ident)
+            await _pending_details(ident)
         except Exception:
-            log.debug("фоновый эскиз %s пока недоступен", ident)
+            log.debug("метаданные загрузки %s пока недоступны", ident)
 
 
-async def _pending_thumb(ident):
-    item, p = await _pending_photo(ident)
-    kind = _pkind("t")
-    key = ("upload", ident, item["sha"], S.thumb_size, S.image_format, S.thumb_quality)
+_pending_info_tasks = {}
+
+
+def _read_pending_details(ident, p):
+    with _pending_open(ident) as f:
+        taken = meta.taken_at(f, p.ext, p.size, S.tz) or 0
+    info = {} if p.video else _info_from_file(p, opener=lambda: _pending_open(ident))
+    return taken, info
+
+
+async def _pending_details(ident):
+    item, p = await _pending_photo(ident, offline=True)
+    sha = item["sha"]
+    taken, info = await run_in_threadpool(pending_catalogue.details, ident, sha)
+    if info is not None and taken is not None:
+        return json.loads(info)
+    if not await PC.is_up():
+        raise HTTPException(503, "pc")
+    key = (ident, sha)
+    task = _pending_info_tasks.get(key)
+    if task is None:
+        async def make():
+            try:
+                taken, info = await on_pc(_read_pending_details, ident, p, timeout=60)
+                await run_in_threadpool(pending_catalogue.save_details, ident, sha, taken, info)
+                return info
+            finally:
+                _pending_info_tasks.pop(key, None)
+        task = asyncio.create_task(make())
+        task.add_done_callback(lambda f: f.cancelled() or f.exception())
+        _pending_info_tasks[key] = task
+    return await asyncio.shield(task)
+
+
+def _pending_variant(kind):
+    box = {"s": S.thumb_small_size, "t": S.thumb_size, "m": S.thumb_large_size,
+           "q": S.preview_quick_size, "p": S.preview_size}[kind]
+    quality = S.thumb_quality if kind in "stm" else S.preview_quick_quality if kind == "q" else S.preview_quality
+    return box, quality, f"{S.image_format}:{box}:{quality}"
+
+
+async def _pending_thumb(ident, variant="t", prefetch=False):
+    item, p = await _pending_photo(ident, offline=True)
+    box, quality, kind = _pending_variant(variant)
+    key = ("upload", ident, item["sha"], box, S.image_format, quality)
     data = thumb_cache.get(key)
     if data is not None:
         return data
@@ -1895,19 +2031,25 @@ async def _pending_thumb(ident):
     if rows:
         thumb_cache.put(key, rows[0][0])
         return rows[0][0]
+    if not await PC.is_up():
+        # Offline callers can still display the grid thumbnail if available.
+        if variant != "t":
+            return await _pending_thumb(ident, "t")
+        raise HTTPException(503, "pc")
     task = inflight.get(key)
     if task is None:
         async def make():
             lane = sched_video if p.video else sched
             try:
-                await lane.acquire(PRIO_GRID)
+                await lane.acquire(PRIO_PREFETCH if prefetch else PRIO_GRID if variant in "stm" else PRIO_VIEWER)
                 try:
-                    data = await on_pc(_produce, p, S.thumb_size, S.thumb_quality,
+                    data = await on_pc(_produce, p, box, quality,
                                        None, lambda: _pending_open(ident),
                                        _pending_video_src(ident), timeout=240 if p.video else 60)
                 finally:
                     lane.release()
-                await run_in_threadpool(_save_upload_preview, ident, item["sha"], kind, data)
+                if variant in "st":
+                    await run_in_threadpool(_save_upload_preview, ident, item["sha"], kind, data)
                 thumb_cache.put(key, data)
                 return data
             finally:
@@ -1924,8 +2066,11 @@ async def _pending_thumb(ident):
 
 
 @app.get("/api/upload/{ident}/thumb")
-async def upload_thumb(ident: str, _: Session = Depends(require_admin)):
-    data = await _pending_thumb(ident)
+async def upload_thumb(ident: str, request: Request, _: Session = Depends(require_admin)):
+    variant = request.query_params.get("kind", "t")
+    if variant not in ("s","t","m","q","p"):
+        raise HTTPException(400)
+    data = await _pending_thumb(ident, variant, request.headers.get("x-pf") in ("1","grid"))
     return Response(data, media_type="image/webp" if S.image_format == "webp" else "image/jpeg",
                     headers={"cache-control":"private, max-age=300","x-content-type-options":"nosniff"})
 
@@ -1940,9 +2085,12 @@ async def pc_upload_thumb(ident: str, _: dict = Depends(require_pc)):
 @app.get("/api/upload/{ident}/media")
 async def upload_media(ident: str, request: Request, _: Session = Depends(require_admin)):
     _item, p = await _pending_photo(ident)
+    ascii_name = re.sub(r"[^A-Za-z0-9._-]", "_", p.name)[:100] or "file"
+    disp = "attachment" if request.query_params.get("dl") == "1" else "inline"
     return await serve_file(request, p, {"cache-control":"private, no-store",
-                                        "x-content-type-options":"nosniff"},
-                            opener=lambda: _pending_open(ident))
+        "x-content-type-options":"nosniff", "content-security-policy":"default-src 'none'; sandbox",
+        "content-disposition": f"{disp}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(p.name)}"},
+        opener=lambda: _pending_open(ident))
 
 
 # ---------------------------------------------------------------- избранное
@@ -2348,10 +2496,14 @@ async def serve_file(request: Request, p, extra: dict, opener=None) -> Response:
     """Отдача оригинала с поддержкой Range (нужно для перемотки видео и iOS Safari)."""
     if not await PC.is_up():
         raise HTTPException(503, "pc")
+    f = None
     try:
         f = await on_pc(opener, timeout=30) if opener else await on_pc(storage.open, p.rel, timeout=30)
         size = await on_pc(_size, f, timeout=30)
     except Exception as e:  # noqa: BLE001
+        if f is not None:
+            with contextlib.suppress(Exception):
+                await on_pc(f.close, timeout=10)
         if is_missing(e):
             if opener is not None:
                 raise HTTPException(404, "upload gone") from None
@@ -2401,14 +2553,14 @@ _info_cache: dict = {}
 HEIC_EXT = (".heic", ".heif")
 
 
-def _info_from_file(p) -> dict:
+def _info_from_file(p, opener=None) -> dict:
     """Подробности без чтения файла целиком: EXIF и размеры почти всегда в начале
     (JPEG — до начала данных картинки, обычно до 256 КБ; HEIC — 512 КБ). Только если у HEIC в начале не нашлось ни
     камеры, ни координат, дочитываем файл — у части программ EXIF лежит в конце."""
     if media_worker.enabled():
-        return media_worker.request("info", lambda: storage.open(p.rel), ext=p.ext,
+        return media_worker.request("info", opener or (lambda: storage.open(p.rel)), ext=p.ext,
                                     limit=S.max_decode_mb * 1024 * 1024)
-    with storage.open(p.rel) as f:
+    with (opener() if opener else storage.open(p.rel)) as f:
         head = f.read(512 * 1024) if p.ext in HEIC_EXT else read_head(f)
         info = geo.exif_info(head)
         if p.ext in HEIC_EXT and "camera" not in info and "lat" not in info and p.size > len(head):
@@ -2594,6 +2746,10 @@ async def admin_info_stop(request: Request, s: Session = Depends(require_admin))
 
 
 async def _photo_info(pid: str, s: Session) -> dict:
+    if pid.startswith("upload:"):
+        if s.role != "admin":
+            raise HTTPException(404)
+        return await _pending_details(pid[7:])
     p = library.get(pid)
     if not visible(s, p):
         raise HTTPException(404)
@@ -2620,7 +2776,7 @@ async def _photo_info(pid: str, s: Session) -> dict:
 
 
 @app.get("/api/info/{pid}")
-async def photo_info(pid: str = PathParam(pattern=ID_RE), s: Session = Depends(require_user)):
+async def photo_info(pid: str = PathParam(pattern=MEDIA_ID_RE), s: Session = Depends(require_user)):
     """Подробности сразу: адрес — только если уже известен (без похода в интернет),
     чтобы карта показалась мгновенно; неизвестный адрес — отдельным запросом ниже."""
     out = dict(await _photo_info(pid, s))
@@ -2644,7 +2800,7 @@ async def photo_info(pid: str = PathParam(pattern=ID_RE), s: Session = Depends(r
 
 
 @app.get("/api/info/{pid}/address")
-async def photo_address(pid: str = PathParam(pattern=ID_RE), s: Session = Depends(require_user)):
+async def photo_address(pid: str = PathParam(pattern=MEDIA_ID_RE), s: Session = Depends(require_user)):
     """Адрес по координатам снимка: OpenStreetMap (до 1–2 с при первом запросе места)."""
     info = await _photo_info(pid, s)
     if "lat" not in info:

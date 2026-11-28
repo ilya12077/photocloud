@@ -1,0 +1,46 @@
+import tempfile
+import unittest
+from pathlib import Path
+from app.db import DB
+from app.pending import PendingCatalogue
+
+
+class PendingCatalogueTests(unittest.TestCase):
+    def test_persistence_reconcile_and_promotion(self):
+        with tempfile.TemporaryDirectory() as root:
+            db = DB(Path(root) / "db.sqlite")
+            cat = PendingCatalogue(db)
+            i = {"id":"a"*32,"sha":"b"*64,"state":"ready","created":1,
+                 "name":"pic.jpg","folder":"Album","size":10,"mtime":1700000000}
+            cat.remember([i])
+            cat.save_details(i["id"],i["sha"],1700000000,{"width":123})
+            cat.remember([i],complete=True)
+            self.assertTrue(cat.get(i["id"])["info_ready"])
+            self.assertEqual(cat.get(i["id"])["taken"],1700000000)
+            db.con.close()
+            db = DB(Path(root)/"db.sqlite")
+            cat = PendingCatalogue(db)
+            self.assertEqual(cat.items()[0]["id"],i["id"])
+            db.run("INSERT INTO upload_previews VALUES(?,?,?,?)",(i["id"],i["sha"],"webp:400:72",b"data"))
+            db.run("INSERT INTO upload_imports VALUES(?,?,?,?,?,?)",(i["id"],i["sha"],"Album/pic.jpg",10,1700000000,1))
+            cat.confirm(i["id"],i["sha"],"Album/pic.jpg",10,1700000000)
+            self.assertEqual(cat.items(),[])
+            self.assertEqual(cat.receipt(i["id"]),"Album/pic.jpg")
+            self.assertEqual(db.run("SELECT data FROM upload_previews"),[(b"data",)])
+            cat.remember([i],complete=True)
+            self.assertEqual(cat.items(),[])
+            db.con.close()
+
+    def test_changed_sha_never_reuses_metadata(self):
+        with tempfile.TemporaryDirectory() as root:
+            db = DB(Path(root)/"db.sqlite")
+            cat = PendingCatalogue(db)
+            i = {"id":"a"*32,"sha":"b"*64,"state":"ready","created":1}
+            cat.remember([i])
+            cat.save_details(i["id"],i["sha"],10,{"width":100})
+            db.run("INSERT INTO upload_previews VALUES(?,?,?,?)",(i["id"],i["sha"],"t",b"old"))
+            cat.remember([dict(i,sha="c"*64)],complete=True)
+            self.assertIsNone(cat.get(i["id"])["taken"])
+            self.assertFalse(cat.get(i["id"])["info_ready"])
+            self.assertEqual(db.run("SELECT data FROM upload_previews"),[])
+            db.con.close()

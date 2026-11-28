@@ -365,7 +365,8 @@ function mergePending(base, items) {
   for (const item of items) {
     if (!item.id || !item.name || !Number.isFinite(item.mtime) || !Number.isFinite(item.size)) continue;
     const folder = item.folder || '', mtime = Math.floor(item.mtime), size = Math.ceil(item.size / 1024);
-    if (indexed.has(key(folder, item.name, size, mtime))) continue;
+    // A name/size/mtime collision is not proof of identical contents.
+    // The server removes the pending entry only after a verified transfer.
     const video = PENDING_VIDEO.test(item.name);
     let flags = video ? F_VIDEO | (PENDING_PLAYABLE.test(item.name) ? 0 : F_NOPLAY) : 0;
     let date = mtime;
@@ -378,6 +379,7 @@ function mergePending(base, items) {
         date = Math.floor(t.getTime() / 1000); flags |= F_NAME;
       }
     }
+    if (Number.isFinite(item.date) && Number.isInteger(item.flags)) { date = item.date; flags = item.flags; }
     added.push(['upload:' + item.id, ensureFolder(folder), item.name, date, mtime, size, flags]);
   }
   if (!added.length) return base;
@@ -393,7 +395,7 @@ async function refreshPendingGallery() {
     const data = await r.json();
     if (seq !== st.pendingSeq || !st.baseLib || $('main').hidden || !$('viewer').hidden || SEL.on) return;
     const items = data.items || [];
-    const key = JSON.stringify(items.map(x => [x.id,x.folder,x.name,x.size,x.mtime]));
+    const key = JSON.stringify(items.map(x => [x.id,x.sha,x.folder,x.name,x.size,x.mtime,x.date,x.flags,x.live,x.info_ready]));
     if (key === st.pendingKey) return;
     const place = keepPlace();
     st.pendingItems = items; st.pendingKey = key;
@@ -1071,8 +1073,8 @@ $('rec').addEventListener('change', (e) => { st.rec = e.target.checked; store('p
 
 // ================================================================== адреса картинок
 
-const imgUrl = (kind, ph) => isPendingId(ph[0]) ? pendingUrl(ph, 'thumb') + '?v=' + ph[4] : `/img/${kind}/${encodeURIComponent(ph[0])}?v=${ph[4]}`;
-const origUrl = (ph, dl) => isPendingId(ph[0]) ? pendingUrl(ph, 'media') : `/img/o/${encodeURIComponent(ph[0])}${dl ? '?dl=1' : ''}`;
+const imgUrl = (kind, ph) => isPendingId(ph[0]) ? pendingUrl(ph, 'thumb') + '?kind=' + kind + '&v=' + ph[4] : `/img/${kind}/${encodeURIComponent(ph[0])}?v=${ph[4]}`;
+const origUrl = (ph, dl) => isPendingId(ph[0]) ? pendingUrl(ph, 'media') + (dl ? '?dl=1' : '') : `/img/o/${encodeURIComponent(ph[0])}${dl ? '?dl=1' : ''}`;
 
 function thumbKind() {
   // сколько реальных пикселей занимает плитка -> ближайший размер эскиза
@@ -1562,7 +1564,7 @@ async function gridPrefetch() {
       const img = tile.querySelector('img');
       if (img && !img.dataset.loaded && !img.dataset.err) pending = true;
       const ph = st.list[+tile.dataset.i];
-      if (!ph || isPendingId(ph[0]) || (ph[6] & F_VIDEO)) continue;
+      if (!ph || (ph[6] & F_VIDEO)) continue;
       const u = imgUrl('q', ph) + '&n=p';
       if (!prefetched.has(u)) want.push(u);
     }
@@ -2189,14 +2191,13 @@ function show(i) {
   // ПК выключен — лучше эскиза ничего не придёт: показываем его чётким, без размытия и загрузки
   const pcOff = st.pc === 'down';
   low.classList.toggle('sharp', pcOff);
-  if (isVideo) {
+  if (isVideo && !pcOff) {
     const v = $('v-video'); v.hidden = false; v.poster = imgUrl('m', ph);
     low.style.visibility = 'hidden'; $('v-spin').hidden = true;
     playVideo(ph, tok, 0);
-  } else if (pending) {
-    low.classList.add('sharp');
-    $('v-spin').hidden = pcOff || !canOriginal(ph);
-    if (!pcOff && canOriginal(ph)) { VZ.want = 'o'; loadStep(ph, tok, 'o', ''); }
+  } else if (pcOff) {
+    $('v-spin').hidden = true;
+    prefetchInfo(ph, tok);
   } else {
     // Загрузка по ступеням, строго по очереди (на медленном канале параллельные
     // загрузки только мешают друг другу):
@@ -2276,7 +2277,7 @@ async function prefetchNear(i, tok) {
   const urls = [];
   for (const j of [i + 1, i - 1]) {
     const n = st.list[j];
-    if (n && !isPendingId(n[0]) && !(n[6] & F_VIDEO)) urls.push(imgUrl('q', n) + `&n=${full}`);
+    if (n && !(n[6] & F_VIDEO)) urls.push(imgUrl('q', n) + `&n=${full}`);
   }
   for (const u of urls) {
     if (tok !== V.token || ctl.signal.aborted) return;
@@ -2615,7 +2616,6 @@ async function fillInfo() {
   body.replaceChildren(el('h3', null, 'Подробнее'),
     infoRows([['Дата', `${when} (${src})`], ['Файл', ph[2]], ['Папка', folder], ['Размер', sizeStr(ph[5])],
     ]), extra);
-  if (isPendingId(ph[0])) { extra.replaceChildren(el('div', 'dim', 'Подробные метаданные появятся после переноса файлов из PhotoCloud-Uploads на ПК в основную галерею.')); return; }
   const info = await getInfo(ph);
   if (seq !== INFO.seq || !INFO.open) return;
   extra.replaceChildren();

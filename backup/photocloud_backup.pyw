@@ -76,7 +76,7 @@ try:
 except ImportError:
     Image = ImageDraw = None
 
-VERSION = "1.4.11"           # по этой строке клиент сравнивает себя с версией на GitHub
+VERSION = "1.4.12"           # по этой строке клиент сравнивает себя с версией на GitHub
 AUTOSTART_DELAY = 30        # с: пауза перед стартом при автозапуске (--tray)
 DEPS = (("httpx", "httpx>=0.27"), ("pystray", "pystray>=0.19"), ("PIL", "pillow>=10"))
 log = logging.getLogger("pcbackup")
@@ -2153,7 +2153,7 @@ class App:
                 pass
         self.root = tk.Tk()
         self.root.report_callback_exception = self._tk_error     # под pythonw консоли нет — пишем в журнал
-        self.root.title("Photocloud — бэкап")
+        self.root.title(f"PhotoCloud — репликатор {VERSION}")
         if sys.platform == "win32":
             try:                                   # своя группа на панели задач и свой значок, а не python.exe
                 import ctypes
@@ -2885,7 +2885,7 @@ def _ensure_deps() -> bool:
         if messagebox.askyesno("Photocloud — бэкап", "Для работы нужны библиотеки: " + ", ".join(missing) +
                                f".\n\nУстановить их сейчас в этот Python?\n{py}\n\nЭто займёт около минуты."):
             w = tk.Toplevel(root)
-            w.title("Photocloud — бэкап")
+            w.title(f"PhotoCloud — репликатор {VERSION}")
             ttk.Label(w, text="Устанавливаю библиотеки…", padding=24).pack()
             w.update()
             try:
