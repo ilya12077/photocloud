@@ -76,7 +76,7 @@ try:
 except ImportError:
     Image = ImageDraw = None
 
-VERSION = "1.4.10"           # по этой строке клиент сравнивает себя с версией на GitHub
+VERSION = "1.4.11"           # по этой строке клиент сравнивает себя с версией на GitHub
 AUTOSTART_DELAY = 30        # с: пауза перед стартом при автозапуске (--tray)
 DEPS = (("httpx", "httpx>=0.27"), ("pystray", "pystray>=0.19"), ("PIL", "pillow>=10"))
 log = logging.getLogger("pcbackup")
@@ -609,7 +609,7 @@ def bitrate(n: float) -> str:
 
 
 def human(n: float) -> str:
-    for unit, k in (("ГБ", 2**30), ("МБ", 2**20), ("КБ", 2**10)):
+    for unit, k in (("ТБ", 10**12), ("ГБ", 10**9), ("МБ", 10**6), ("КБ", 10**3)):
         if n >= k:
             return f"{n / k:.1f} {unit}".replace(".", ",")
     return f"{int(n)} Б"
@@ -2289,7 +2289,7 @@ class App:
         self.v_upd = tk.BooleanVar(value=self.cfg.check_updates)
         self.v_branch = tk.StringVar(value=self.cfg.update_branch)
         self.v_updmsg = tk.StringVar()
-        self.v_free = tk.StringVar(value=self._fmt_limit(self.cfg.min_free_gb))
+        self.v_free = tk.StringVar(value=self._fmt_limit(round(float(self.cfg.min_free_gb or 0) * 2**30 / 10**9, 2)))
         self.v_test = tk.StringVar()
         r = 0
         ttk.Label(s, text="Адрес сайта:").grid(row=r, column=0, sticky="w", padx=12, pady=(14, 4))
@@ -2468,7 +2468,9 @@ class App:
         self.cfg.hide_on_autostart = self.v_hide.get()
         self.cfg.check_updates = self.v_upd.get()
         self.cfg.update_branch = self.v_branch.get().strip()
-        self.cfg.min_free_gb = free_gb
+        # Persist the legacy unit so older clients and existing limits remain compatible.
+        if free_gb != round(float(self.cfg.min_free_gb or 0) * 2**30 / 10**9, 2):
+            self.cfg.min_free_gb = free_gb * 10**9 / 2**30
         try:
             self.cfg.save()
         except Exception as e:  # noqa: BLE001

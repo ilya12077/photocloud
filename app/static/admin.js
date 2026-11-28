@@ -140,7 +140,7 @@ $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button[
 
 // ================================================================== обзор
 
-const mb = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1) + ' МБ' : Math.round(b / 1024) + ' КБ');
+const mb = (b) => (b >= 1e6 ? (b / 1e6).toFixed(1) + ' МБ' : b >= 1e3 ? (b / 1e3).toFixed(1) + ' КБ' : Math.round(b) + ' Б').replace('.', ',');
 function dur(s) { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + ' д ' : '') + (h ? h + ' ч ' : '') + m + ' мин'; }
 
 async function loadOverview() {
@@ -414,7 +414,7 @@ async function loadSecurity() {
 
 // ================================================================== бэкап
 
-const gb = (b) => (b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' ГБ' : mb(b));
+const gb = (b) => (b >= 1e12 ? (b / 1e12).toFixed(1) + ' ТБ' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' ГБ' : mb(b)).replace('.', ',');
 // скорость чтения с ПК — в битах, как у сети: 320 Мбит/с, 1,2 Гбит/с
 function formatBitrate(bytesPerSecond) {
   const bits = Math.max(0, Number(bytesPerSecond) || 0) * 8;

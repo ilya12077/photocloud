@@ -473,12 +473,12 @@ function upPrepare(files) {
   upRenderSelection();
   $('up-status').textContent = !UP.available ? UP.offlineMessage :
     incoming.length !== (files || []).length
-    ? 'Часть файлов пропущена: неподдерживаемый формат, пустой файл или размер более 4 ГиБ.' : '';
+    ? 'Часть файлов пропущена: неподдерживаемый формат, пустой файл или размер более 4,29 ГБ (4 294 967 296 Б).' : '';
 }
 function upRenderSelection() {
   const picked = UP.files;
   $('up-selected').replaceChildren(...picked.slice(0, 60).map(file => {
-    const p = el('p'); p.textContent = file.name + ' · ' + (file.size / 1048576).toFixed(1) + ' МиБ'; return p;
+    const p = el('p'); p.textContent = file.name + ' · ' + upByteSize(file.size); return p;
   }));
   if (picked.length > 60) $('up-selected').append(el('p', null, '… ещё ' + (picked.length - 60)));
   upSyncSubmit();
@@ -651,9 +651,10 @@ function formatBitrate(bytesPerSecond) {
 }
 function upByteSize(n) {
   if (!Number.isFinite(n)) return '?';
-  if (n >= 1024 ** 3) return (n / (1024 ** 3)).toFixed(2) + ' ГиБ';
-  if (n >= 1024 ** 2) return (n / (1024 ** 2)).toFixed(1) + ' МиБ';
-  return (n / 1024).toFixed(1) + ' КиБ';
+  for (const [unit, scale, digits] of [['ТБ', 1e12, 2], ['ГБ', 1e9, 2], ['МБ', 1e6, 1], ['КБ', 1e3, 1]]) {
+    if (n >= scale) return (n / scale).toFixed(digits).replace('.', ',') + ' ' + unit;
+  }
+  return Math.round(n) + ' Б';
 }
 
 // Для конфликтов с БОЛЕЕ КРУПНЫМИ локальными файлами — отдельный выбор;
@@ -2077,7 +2078,8 @@ new ResizeObserver(() => {
 
 const V = { i: -1, token: 0, pushed: false, loads: [], ctl: null };
 const fmt = new Intl.DateTimeFormat('ru', { dateStyle: 'long', timeStyle: 'short' });
-const sizeStr = (kb) => (kb >= 1024 ? (kb / 1024).toFixed(1) + ' МБ' : kb + ' КБ');
+// Existing compressed index stores units of 1024 bytes; keep protocol and dedup unchanged.
+const sizeStr = (kb) => upByteSize(kb * 1024);
 
 function openViewer(i) {
   if (!$('viewer').hidden) { show(i); return; }

@@ -12,6 +12,8 @@ const assert=require('node:assert/strict');
  assert.equal(login.status(),200,await login.text());
  await page.reload();
  await page.waitForFunction(()=>st.list.length===78,null,{timeout:20000});
+ assert.deepEqual(await page.evaluate(()=>[upByteSize(1000),upByteSize(1000000),upByteSize(1048576),upByteSize(1000000000),sizeStr(1024),formatBitrate(125000)]),
+   ['1,0 КБ','1,0 МБ','1,0 МБ','1,00 ГБ','1,0 МБ','1 Мбит/с']);
  const results=[];
  for(const width of [390,768,1100]){
   await page.setViewportSize({width,height:850});

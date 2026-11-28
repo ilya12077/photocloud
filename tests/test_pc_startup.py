@@ -13,6 +13,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class StartupTests(unittest.TestCase):
+    def test_decimal_file_sizes(self):
+        import ast
+        path = ROOT / "pc/photocloud_pc.pyw"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "human")
+        ns = {}
+        exec(compile(ast.Module(body=[func], type_ignores=[]), str(path), "exec"), ns)
+        self.assertEqual(ns["human"](1000), "1,0 КБ")
+        self.assertEqual(ns["human"](1_000_000_000), "1,0 ГБ")
+        self.assertEqual(ns["human"](1_048_576), "1,0 МБ")
+
     @unittest.skipUnless(os.name == "nt", "Windows desktop agent is tested on the required Windows runner")
     def test_paired_agent_loads_marks(self):
         import httpx

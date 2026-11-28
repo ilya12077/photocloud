@@ -104,7 +104,7 @@ def _encode(photos: list, folder_list: list[str], fmap: dict[int, int] | None = 
         # даты по убыванию -> храним разницу с предыдущей (маленькие числа)
         "d": [dates[0]] + [dates[i - 1] - dates[i] for i in range(1, len(dates))] if dates else [],
         "m": [int(p.mtime) - d for p, d in zip(photos, dates)],     # чаще всего 0
-        "s": [(p.size + 1023) // 1024 for p in photos],              # КБ
+        "s": [(p.size + 1023) // 1024 for p in photos],              # единицы по 1024 Б в совместимом формате индекса
         "x": [p.flags() for p in photos],
         "live": {p.id: p.live for p in photos if p.live},
         # группы: id файла -> id группы; обложки — отдельным списком
@@ -683,7 +683,7 @@ class Library:
         self.verify_state = "running"
         self.io.reset()
         t0, failures, batch, aborted = time.time(), 0, [], False
-        log.info("проверка хешей: %d файлов (%.1f ГБ)%s", len(todo), (self.verify_bytes_total - base_b) / 2**30,
+        log.info("проверка хешей: %d файлов (%.1f ГБ)%s", len(todo), (self.verify_bytes_total - base_b) / 1_000_000_000,
                  f", уже сверено в этом цикле {base}" if base else "")
 
         def one(p: Photo):
@@ -793,4 +793,4 @@ class Library:
         stopped = self._hash_stop.is_set()
         self.hash_state = "stopped" if stopped else "error" if aborted else "done"
         log.info("хеши: %d из %d файлов (%.1f ГБ) за %.0fс%s", self.hash_done, self.hash_total,
-                 self.hash_bytes_done / 2**30, time.time() - t0, " — остановлено" if stopped else "")
+                 self.hash_bytes_done / 1_000_000_000, time.time() - t0, " — остановлено" if stopped else "")

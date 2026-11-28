@@ -1609,7 +1609,7 @@ async def ungroup_photos(request: Request, s: Session = Depends(require_admin)):
 
 
 # ---------------------------------------------------------------- прямая загрузка на включённый ПК (только администратор)
-# HTTP → в памяти только 4 МиБ блока → SMB Restored. Никаких медиа в DATA_DIR.
+# HTTP → в памяти только 4 194 304 Б блока → SMB Restored. Никаких медиа в DATA_DIR.
 
 @app.get("/api/upload/folders")
 async def upload_folders(_: Session = Depends(require_admin)):
@@ -1741,12 +1741,12 @@ async def upload_chunk(request: Request, ident: str, s: Session = Depends(requir
         raise HTTPException(400)
     cl = request.headers.get("content-length")
     if cl and (not cl.isdecimal() or int(cl) > CHUNK_MAX):
-        raise HTTPException(413, "блок больше 4 МиБ")
+        raise HTTPException(413, "блок больше 4 194 304 Б (≈ 4,19 МБ)")
     data = bytearray()
     async for part in request.stream():
         data.extend(part)
         if len(data) > CHUNK_MAX:
-            raise HTTPException(413, "блок больше 4 МиБ")
+            raise HTTPException(413, "блок больше 4 194 304 Б (≈ 4,19 МБ)")
     try:
         offset = await run_in_threadpool(upload_queue.chunk, ident, s.user,
                                           int(offset_str), bytes(data))
@@ -2270,7 +2270,7 @@ async def rendered(request: Request, kind: str, pid: str, s: Session) -> Respons
                 finally:
                     lane.release()
                 Perf.misses += 1
-                Perf.recs.append({"kind": kind, "fmt": _fmt_class(p), "kb": len(data) / 1024, **tm})
+                Perf.recs.append({"kind": kind, "fmt": _fmt_class(p), "kb": len(data) / 1000, **tm})
                 # видно в браузере: DevTools -> Network -> запрос -> Timing
                 timing = ", ".join(f"{k};dur={v:.1f}" for k, v in tm.items() if k != "src") + \
                     (", src;desc=embedded" if tm.get("src") else "")
@@ -2514,7 +2514,7 @@ async def admin_pthumbs_clear(request: Request, s: Session = Depends(require_adm
     await run_in_threadpool(pthumbs.clear)
     thumb_cache.clear()                     # и из памяти: эскизы видео вернутся из базы
     PT.state = ""
-    audit("pthumbs_clear", s.user, ip_of(request), f"удалено {size // 1048576} МБ")
+    audit("pthumbs_clear", s.user, ip_of(request), f"удалено {size / 1_000_000:.1f} МБ")
     return no_store(JSONResponse({"ok": True}))
 
 
@@ -4092,8 +4092,8 @@ async def admin_bench(_: Session = Depends(require_admin)):
             async with sched.slot(PRIO_GRID):
                 data = await on_pc(_produce, p, S.thumb_small_size, S.thumb_quality, tm)
             tm["total"] = (time.perf_counter() - t) * 1000
-            results.append({"fmt": fmt, "name": p.name, "mb": round(p.size / 1048576, 1),
-                            "kb": round(len(data) / 1024, 1), **{k: round(v, 1) for k, v in tm.items()}})
+            results.append({"fmt": fmt, "name": p.name, "mb": round(p.size / 1_000_000, 1),
+                            "kb": round(len(data) / 1000, 1), **{k: round(v, 1) for k, v in tm.items()}})
         except Exception as e:  # noqa: BLE001
             msg = str(e).strip()
             results.append({"fmt": fmt, "name": p.name,

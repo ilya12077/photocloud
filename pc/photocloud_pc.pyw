@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.15"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.16"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "Photocloud — удаление"
@@ -130,10 +130,10 @@ def b64d(s: str) -> bytes:
 
 
 def human(n: int) -> str:
-    for u in ("Б", "КБ", "МБ", "ГБ"):
-        if n < 1024 or u == "ГБ":
-            return f"{n:.0f} {u}" if u == "Б" else f"{n:.1f} {u}"
-        n /= 1024
+    for u in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
+        if n < 1000 or u == "ТБ":
+            return f"{n:.0f} {u}" if u == "Б" else f"{n:.1f} {u}".replace(".", ",")
+        n /= 1000
     return str(n)
 
 
