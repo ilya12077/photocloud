@@ -51,14 +51,15 @@ const assert=require('node:assert/strict');
      const cover=document.createElement('div');cover.className='cover';
      const name=document.createElement('div');name.className='fname';
      name.append(document.createTextNode('Очень длинное название фотоархива за ноябрь 2026 года'));
-     const total=document.createElement('small');total.textContent='2 419 файлов';
-     name.append(total);card.append(cover,name);root.append(card);
-     const rect=name.getBoundingClientRect(),countRect=total.getBoundingClientRect(),style=getComputedStyle(name);
+     card.append(cover,name);root.append(card);
+     const rect=name.getBoundingClientRect(),photo=cover.getBoundingClientRect(),style=getComputedStyle(name);
      const ok=style.whiteSpace==='normal'&&style.overflowWrap==='anywhere' &&
-       rect.height>parseFloat(style.lineHeight)*2 && countRect.bottom<=rect.bottom+1 &&
-       name.scrollWidth<=name.clientWidth+1;
+       rect.height>parseFloat(style.lineHeight)*2 && photo.bottom<=rect.top+1 &&
+       Math.abs(photo.width-photo.height)<1 && name.scrollWidth<=name.clientWidth+1;
+     name.textContent='Google Фото';
+     const compact=cover.getBoundingClientRect().height>2*name.getBoundingClientRect().height;
      card.remove();
-     return {ok,whiteSpace:style.whiteSpace,wrap:style.overflowWrap,height:rect.height};
+     return {ok:ok&&compact,whiteSpace:style.whiteSpace,wrap:style.overflowWrap,height:rect.height};
    });
    assert(folder.ok,`folder title is clipped at ${width}px: ${JSON.stringify(folder)}`);
    results.push({width,cols,rows:data.rows.length});

@@ -1131,7 +1131,6 @@ function render() {
     const cover = el('div', 'cover');
     if (st.cover[c]) { const im = el('img'); im.loading = 'lazy'; im.decoding = 'async'; im.alt = ''; im.onerror = () => im.remove(); im.src = imgUrl('s', st.cover[c]); cover.append(im); }
     const name = el('div', 'fname', path.slice(path.lastIndexOf('/') + 1));
-    name.append(el('small', null, count(st.totals[c])));
     card.append(cover, name); fwrap.append(card);
   }
 

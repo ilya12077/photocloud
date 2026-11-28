@@ -1511,6 +1511,27 @@ async def pc_upload_discard(request: Request, _: dict = Depends(require_pc)):
     return no_store(JSONResponse({"ok":not failures,"deleted":deleted,"errors":failures}))
 
 
+@app.post("/api/pc/uploads/progress")
+async def pc_upload_progress(request: Request, _: dict = Depends(require_pc)):
+    """Read durable confirmations while the batch request is still running."""
+    entries = _pc_json(request).get("items")
+    if (not isinstance(entries, list) or not 0 < len(entries) <= 50
+            or any(not isinstance(it, dict)
+                   or not isinstance(it.get("id"), str)
+                   or not re.fullmatch(r"[0-9a-f]{32}", it["id"])
+                   or not isinstance(it.get("destination"), str)
+                   or len(it["destination"]) > 2000 for it in entries)):
+        raise HTTPException(400)
+    expected = {it["id"]: it["destination"] for it in entries}
+    if len(expected) != len(entries):
+        raise HTTPException(400)
+    slots = ",".join("?" for _ in expected)
+    rows = await run_in_threadpool(db.run,
+        f"SELECT id,destination FROM upload_receipts WHERE id IN ({slots})", tuple(expected))
+    count = sum(expected[ident] == destination for ident, destination in rows)
+    return no_store(JSONResponse({"confirmed": count}))
+
+
 @app.post("/api/pc/uploads/complete")
 async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
     body = _pc_json(request)

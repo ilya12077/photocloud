@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.24"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.25"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -486,6 +486,7 @@ class Api:
         # Подтверждение большого видео может требовать длительного чтения
         # исходника по SMB, поэтому не обрываем его через 60 секунд.
         timeout = (3600 if path == "/api/pc/uploads/complete" else
+                   5 if path == "/api/pc/uploads/progress" else
                    300 if path.startswith("/api/pc/uploads/") and path.endswith("/thumb") else 60)
         r = self.c.request(method, path, content=data if body is not None else None,
                            headers=h, timeout=timeout)
@@ -945,28 +946,66 @@ def upload_batches(items, max_files=50, max_bytes=512*1024**2):
         yield batch
 
 
-def move_upload_batch(cfg, api, items, progress=lambda *args: None):
+def confirm_upload_with_progress(api, body, entries, progress):
+    total = len(entries)
+    started = time.monotonic()
+    confirmed = 0
+
+    def show():
+        elapsed = int(time.monotonic() - started)
+        progress(f"Подтверждение сервером: {confirmed} из {total} · {elapsed} с", None, 0)
+
+    show()
+    with concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="upload-confirm") as pool:
+        request = pool.submit(api.call, "POST", "/api/pc/uploads/complete", body)
+        polling = True
+        while not request.done():
+            concurrent.futures.wait((request,), timeout=2)
+            if request.done():
+                break
+            if polling:
+                try:
+                    r = api.call("POST", "/api/pc/uploads/progress", {"items": entries})
+                    if r.status_code == 200:
+                        count = r.json().get("confirmed")
+                        if type(count) is int and 0 <= count <= total:
+                            confirmed = max(confirmed, count)
+                    elif r.status_code in (404, 405):
+                        polling = False
+                except (httpx.HTTPError, OSError, ValueError, ServerError):
+                    log.debug("прогресс подтверждения временно недоступен", exc_info=True)
+            if not request.done():
+                show()
+        return request.result()
+
+
+def move_upload_batch(cfg, api, items, progress=None):
     """Prepare local copies, then acknowledge the batch; errors remain per file."""
+    def complete(body, entries):
+        if progress is not None:
+            return confirm_upload_with_progress(api, body, entries, progress)
+        return api.call("POST", "/api/pc/uploads/complete", body)
+
+    update = progress or (lambda *args: None)
     done, failures, prepared = [], [], []
     with _upload_move_lock:
         approved = {i["id"]:(i,dst) for i,dst in upload_journal(cfg)}
         for item in items:
             try:
-                progress("Копирование и SHA-256",item,0)
-                prepared.append(prepare_upload(cfg,item,progress=lambda n,i=item: progress("Копирование и SHA-256",i,n),
+                update("Копирование и SHA-256",item,0)
+                prepared.append(prepare_upload(cfg,item,progress=lambda n,i=item: update("Копирование и SHA-256",i,n),
                                                approved=approved,api=api))
-                progress("Копия подготовлена",item,item["size"])
+                update("Копия подготовлена",item,item["size"])
             except Exception as exc:
                 log.exception("подготовка переноса %s",item["name"])
                 failures.append((item,str(exc)))
-                progress("Ошибка подготовки",item,0)
+                update("Ошибка подготовки",item,0)
         if not prepared:
             return done, failures
-        progress("Подтверждение сервером",None,0)
         entries = [{"id":p[0]["id"],"destination":p[1]} for p in prepared]
         accepted, errors = {}, {}
         try:
-            r = api.call("POST","/api/pc/uploads/complete",{"items":entries}) if len(entries)>1 else None
+            r = complete({"items":entries}, entries) if len(entries)>1 else None
             if r is not None and r.status_code == 200:
                 data = r.json()
                 accepted = {i["id"]:i["destination"] for i in data.get("completed",[])}
@@ -977,7 +1016,7 @@ def move_upload_batch(cfg, api, items, progress=lambda *args: None):
                 # An older server only understands the single-file request.
                 for entry in entries:
                     try:
-                        r = api.call("POST","/api/pc/uploads/complete",entry)
+                        r = complete(entry, [entry])
                         if r.status_code != 200 or not r.json().get("ok"):
                             raise ServerError(_err(r))
                         accepted[entry["id"]] = entry["destination"]
@@ -992,14 +1031,14 @@ def move_upload_batch(cfg, api, items, progress=lambda *args: None):
             try:
                 if accepted.get(item["id"]) != destination:
                     raise ServerError(errors.get(item["id"],"нет подтверждения сервера"))
-                progress("Завершение переноса",item,0)
+                update("Завершение переноса",item,0)
                 finish_upload(cfg,record)
                 done.append(item)
-                progress("Файл перенесён",item,0)
+                update("Файл перенесён",item,0)
             except Exception as exc:
                 log.exception("завершение переноса %s",item["name"])
                 failures.append((item,str(exc)))
-                progress("Ошибка переноса",item,0)
+                update("Ошибка переноса",item,0)
     return done, failures
 
 

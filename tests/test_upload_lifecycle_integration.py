@@ -287,6 +287,38 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         self.assertTrue((self.archive/"Restored"/other["staged"]).exists())
         self.assertFalse(self.source.exists())
 
+    def test_progress_reports_receipts_before_batch_returns(self):
+        entries = [{"id": self.ident, "destination": "Album/photo.jpg"},
+                   {"id": "0"*32, "destination": "Album/other.jpg"}]
+        confirmed = threading.Event()
+        published = threading.Event()
+
+        def call(method, path, body):
+            self.assertEqual(method, "POST")
+            self.assertEqual(body, {"items": entries})
+            if path.endswith("/complete"):
+                self.resume()
+                confirmed.set()
+                self.assertTrue(published.wait(10))
+                return httpx.Response(200)
+            self.assertTrue(confirmed.wait(5))
+            self.assertEqual(path, "/api/pc/uploads/progress")
+            return httpx.Response(200, json={"confirmed": sum(
+                self.cat.receipt(it["id"]) == it["destination"] for it in entries)})
+
+        stages = []
+
+        def progress(stage, item, count):
+            stages.append(stage)
+            if "1 из 2" in stage:
+                published.set()
+
+        response = self.client["confirm_upload_with_progress"](
+            SimpleNamespace(call=call), {"items": entries}, entries, progress)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("0 из 2", stages[0])
+        self.assertIn("1 из 2", stages[-1])
+
     def test_upload_batches_are_bounded_by_bytes_and_count(self):
         items = [{"size":1} for _ in range(101)]
         self.assertEqual([len(x) for x in self.client["upload_batches"](items)], [50,50,1])
