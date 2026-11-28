@@ -239,7 +239,8 @@ class UploadedFilesStartupTests(unittest.TestCase):
             api.sid, api.skey, api.exp = "session", b"key", time.time()+900
             app = SimpleNamespace(cfg=cfg, api=api, busy=False,
                 up_tree=Mock(), upload_by_id={ident:item}, b_up_move=Mock(),
-                b_up_delete=Mock(), refresh_uploads=Mock(),
+                b_up_delete=Mock(), refresh_uploads=Mock(), up_status=Mock(),
+                up_move_progress=Mock(), up_move_stop=Mock(), up_move_bar=Mock(), up_move_text=Mock(),
                 bg=lambda f:f(), ui=lambda f:f())
             app.up_tree.selection.return_value = (ident,)
             cls = self.module["App"]
@@ -349,7 +350,7 @@ class UploadedFilesStartupTests(unittest.TestCase):
         self.assertNotIn("self.up_folder_box", source)
         self.assertNotIn("self.up_folder.get()", source)
         self.assertNotIn("def _up_new_folder(", source)
-        self.assertIn('import_uploaded(root,item,item["folder"])', source)
+        self.assertIn('import_uploaded(root,item,item["folder"],progress=progress)', source)
         self.assertIn("self.up_groups", source)
         self.assertIn("self.up_headers", source)
 

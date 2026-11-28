@@ -216,3 +216,31 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         self.restart_client()
         self.client["retry_approved_uploads"](self.cfg, self.api)
         self.assert_recovered()
+
+    def test_normal_transfer_hashes_only_copy_and_server_read(self):
+        globals_ = self.client["resume_upload"].__globals__
+        with patch.dict(globals_, {"restore_digest": Mock(side_effect=AssertionError("unnecessary local rehash"))}):
+            self.resume()
+        self.assert_recovered()
+
+    def test_batch_isolates_failure_and_confirms_valid_file(self):
+        other = self.queue.start("admin", "other.jpg", "Album", len(self.data), 1700000000)
+        self.queue.chunk(other["id"], "admin", 0, self.data)
+        other = self.queue.finish(other["id"], "admin")
+        self.cat.remember([other])
+        self.cat.mark([other["id"]], "admin", True)
+        done, errors = self.client["move_upload_batch"](self.cfg, self.api, [self.item,other])
+        self.assertEqual([it["id"] for it in done], [self.ident])
+        self.assertEqual([it["id"] for it,_ in errors], [other["id"]])
+        self.assertEqual(len(self.requests),1)
+        self.assertEqual(len(self.requests[0][1]["items"]),2)
+        self.assertEqual(self.cat.receipt(self.ident),"Album/photo.jpg")
+        self.assertIsNone(self.cat.receipt(other["id"]))
+        self.assertTrue((self.archive/"Restored"/other["staged"]).exists())
+        self.assertFalse(self.source.exists())
+
+    def test_upload_batches_are_bounded_by_bytes_and_count(self):
+        items = [{"size":1} for _ in range(101)]
+        self.assertEqual([len(x) for x in self.client["upload_batches"](items)], [50,50,1])
+        items = [{"size":400*1024**2},{"size":200*1024**2},{"size":1024**3},{"size":1}]
+        self.assertEqual([len(x) for x in self.client["upload_batches"](items)], [1,1,1,1])

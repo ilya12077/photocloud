@@ -1393,87 +1393,112 @@ async def pc_upload_discard(request: Request, _: dict = Depends(require_pc)):
 @app.post("/api/pc/uploads/complete")
 async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
     body = _pc_json(request)
-    ident, destination = body.get("id"), body.get("destination")
-    if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{32}", ident) or not isinstance(destination, str):
-        raise HTTPException(400)
-    receipt = await run_in_threadpool(pending_catalogue.receipt, ident)
-    if receipt is not None:
-        if receipt != destination:
-            raise HTTPException(404, "загрузка уже перенесена")
-        return no_store(JSONResponse({"ok":True,"id":ident,"destination":destination,"already":True}))
-    item = await run_in_threadpool(upload_queue.get, ident)
-    if not item:
-        # Recovery of an older server interrupted between manifest removal
-        # and recording the receipt. Only the exact previously verified path.
-        rows = await run_in_threadpool(db.run,
-            "SELECT sha,size FROM upload_imports WHERE id=? AND destination=?", (ident,destination))
-        if not rows:
-            raise HTTPException(404, "загрузка отсутствует")
-        sha,size = rows[0]
-        item = {"state":"ready","sha":sha,"size":size,"name":destination.rpartition("/")[2]}
-    if item["state"] == "done" and item["destination"] == destination:
-        return no_store(JSONResponse({"ok":True,"id":ident,"already":True}))
-    if item["state"] != "ready" or not isinstance(destination, str):
-        raise HTTPException(409, "файл не готов")
-    try:
-        folder, _, filename = destination.rpartition("/")
-        destination_folder(folder)
-        media_name(filename)
-        if Path(filename).suffix.lower() != Path(item["name"]).suffix.lower():
-            raise ValueError("тип файла изменился")
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from None
 
-    # Если фон ещё не успел подготовить эскиз, пробуем до удаления источника на ПК.
-    try:
-        await _pending_thumb(ident)
-        await _pending_details(ident)
-    except Exception:
-        log.info("недостающие результаты обработки %s будут сформированы после переноса", ident)
+    async def complete_one(ident, destination):
+        if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{32}", ident) or not isinstance(destination, str):
+            raise HTTPException(400)
+        receipt = await run_in_threadpool(pending_catalogue.receipt, ident)
+        if receipt is not None:
+            if receipt != destination:
+                raise HTTPException(404, "загрузка уже перенесена")
+            return {"ok":True,"id":ident,"destination":destination,"already":True}
+        item = await run_in_threadpool(upload_queue.get, ident)
+        if not item:
+            # Recovery of an older server interrupted between manifest removal
+            # and recording the receipt. Only the exact previously verified path.
+            rows = await run_in_threadpool(db.run,
+                "SELECT sha,size FROM upload_imports WHERE id=? AND destination=?", (ident,destination))
+            if not rows:
+                raise HTTPException(404, "загрузка отсутствует")
+            sha,size = rows[0]
+            item = {"state":"ready","sha":sha,"size":size,"name":destination.rpartition("/")[2]}
+        if item["state"] == "done" and item["destination"] == destination:
+            return {"ok":True,"id":ident,"destination":destination,"already":True}
+        if item["state"] != "ready" or not isinstance(destination, str):
+            raise HTTPException(409, "файл не готов")
+        try:
+            folder, _, filename = destination.rpartition("/")
+            destination_folder(folder)
+            media_name(filename)
+            if Path(filename).suffix.lower() != Path(item["name"]).suffix.lower():
+                raise ValueError("тип файла изменился")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
 
-    def confirm():
-        # Нельзя доверять одному ACK ПК: читаем получившийся оригинал
-        # из доступной только на чтение шары и сверяем SHA-256.
-        before = storage.file_stamp(destination)
-        if not before or before[0] != item["size"]:
-            raise ValueError("файл после переноса отсутствует или изменился")
-        digest = hashlib.sha256()
-        total = 0
-        with storage.open(destination) as f:
-            for part in iter(lambda: f.read(2*1024*1024), b""):
-                total += len(part)
-                if total > item["size"]:
-                    raise ValueError("размер файла после переноса не совпал")
-                digest.update(part)
-        if total != item["size"] or digest.hexdigest() != item["sha"]:
-            raise ValueError("SHA-256 файла после переноса не совпал")
-        stamp = storage.file_stamp(destination)
-        if stamp is None or stamp != before or stamp[0] != total:
-            raise ValueError("файл после переноса отсутствует или изменился")
-        with upload_queue.mu, mine.mu:
-            current = upload_queue.get(ident)
-            if current and current["sha"] != item["sha"]:
-                raise ValueError("состояние загрузки изменилось")
-            if current and not pending_catalogue.get(ident) and pending_catalogue.receipt(ident) is None:
-                pending_catalogue.remember([current])
-            if ident in pending_catalogue.marks():
-                raise ValueError("снимите пометку на удаление перед переносом")
-            pending_catalogue.commit_verified(ident, item["sha"], destination, total, int(stamp[1]))
-            # A crash or SMB error here cannot lose the server receipt.
-            if current:
-                try:
-                    upload_queue.completed(ident, destination)
-                except (OSError, ValueError):
-                    log.warning("очистка манифеста загрузки %s отложена", ident)
-    try:
-        await on_pc(confirm, timeout=3600)
-    except (ValueError, OSError) as e:
-        raise HTTPException(409, str(e)) from None
-    audit("upload_imported", "клиент ПК", ip_of(request), destination)
-    # The scan event was committed together with the receipt.
-    archive_scan.note()
-    _notify("upload_imported", f"Перенесено в галерею: {clean(destination, 120)}")
-    return no_store(JSONResponse({"ok":True,"destination":destination}))
+        def confirm():
+            # Нельзя доверять одному ACK ПК: читаем получившийся оригинал
+            # из доступной только на чтение шары и сверяем SHA-256.
+            before = storage.file_stamp(destination)
+            if not before or before[0] != item["size"]:
+                raise ValueError("файл после переноса отсутствует или изменился")
+            digest = hashlib.sha256()
+            total = 0
+            with storage.open(destination) as f:
+                for part in iter(lambda: f.read(2*1024*1024), b""):
+                    total += len(part)
+                    if total > item["size"]:
+                        raise ValueError("размер файла после переноса не совпал")
+                    digest.update(part)
+            if total != item["size"] or digest.hexdigest() != item["sha"]:
+                raise ValueError("SHA-256 файла после переноса не совпал")
+            stamp = storage.file_stamp(destination)
+            if stamp is None or stamp != before or stamp[0] != total:
+                raise ValueError("файл после переноса отсутствует или изменился")
+            with upload_queue.mu, mine.mu:
+                current = upload_queue.get(ident)
+                if current and current["sha"] != item["sha"]:
+                    raise ValueError("состояние загрузки изменилось")
+                if current and not pending_catalogue.get(ident) and pending_catalogue.receipt(ident) is None:
+                    pending_catalogue.remember([current])
+                if ident in pending_catalogue.marks():
+                    raise ValueError("снимите пометку на удаление перед переносом")
+                pending_catalogue.commit_verified(ident, item["sha"], destination, total, int(stamp[1]))
+                # A crash or SMB error here cannot lose the server receipt.
+                if current:
+                    try:
+                        upload_queue.completed(ident, destination)
+                    except (OSError, ValueError):
+                        log.warning("очистка манифеста загрузки %s отложена", ident)
+        try:
+            await on_pc(confirm, timeout=3600)
+        except (ValueError, OSError) as e:
+            raise HTTPException(409, str(e)) from None
+        audit("upload_imported", "клиент ПК", ip_of(request), destination)
+        return {"ok":True,"id":ident,"destination":destination}
+
+    if "items" not in body:
+        result = await complete_one(body.get("id"),body.get("destination"))
+        if not result.get("already"):
+            archive_scan.note()
+            _notify("upload_imported", f"Перенесено в галерею: {clean(result['destination'],120)}")
+        return no_store(JSONResponse(result))
+
+    entries = body["items"]
+    if not isinstance(entries,list) or not 0 < len(entries) <= 50:
+        raise HTTPException(400,"укажите от 1 до 50 файлов")
+    if any(not isinstance(it,dict) or not isinstance(it.get("id"),str)
+           or not isinstance(it.get("destination"),str) for it in entries):
+        raise HTTPException(400,"неверный список файлов")
+    if len({it["id"] for it in entries}) != len(entries):
+        raise HTTPException(400,"повторяющиеся идентификаторы")
+    completed, failures = [], []
+    fresh = 0
+    for it in entries:
+        try:
+            result = await complete_one(it["id"],it["destination"])
+            completed.append(result)
+            fresh += not result.get("already",False)
+        except HTTPException as exc:
+            failures.append({"id":it["id"],"reason":str(exc.detail)[:160]})
+        except (OSError,ValueError,ConnectionError,TimeoutError) as exc:
+            failures.append({"id":it["id"],"reason":str(exc)[:160]})
+        except Exception:
+            log.exception("подтверждение загрузки %s",it["id"])
+            failures.append({"id":it["id"],"reason":"ошибка подтверждения"})
+    if fresh:
+        archive_scan.note()
+        _notify("upload_imported", f"Перенесено в галерею: {fresh} файлов")
+    return no_store(JSONResponse({"ok":not failures,"completed":completed,"errors":failures}))
 
 
 @app.get("/api/pc/marks")
