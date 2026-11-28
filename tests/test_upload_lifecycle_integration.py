@@ -1,0 +1,179 @@
+"""Cross-component upload recovery: production PC journal, upload queue,
+server handlers and real SQLite/files, with an in-process HTTP boundary.
+No live archive or credentials are used.
+"""
+import asyncio
+import hashlib
+import logging
+from pathlib import Path
+import re
+import runpy
+import sys
+import tempfile
+import threading
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
+from fastapi import HTTPException
+
+from app.db import DB
+from app.pending import PendingCatalogue
+from app.storage import LocalStorage
+from app.uploads import UploadQueue, destination_folder, media_name
+from test_offline import ROOT, production_function
+
+
+class UploadLifecycleIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.archive = self.root / "archive"
+        self.archive.mkdir()
+        (self.archive / "Restored").mkdir()
+        self.profile = self.root / "profile"
+        self.profile.mkdir()
+        self.cfg = SimpleNamespace(root=str(self.archive),
+                                   server="https://archive.test", client_id="test-agent")
+        self.data = b"original photo bytes"
+        self.restart_server()
+        started = self.queue.start("admin", "photo.jpg", "Album", len(self.data), 1700000000)
+        self.ident = started["id"]
+        self.queue.chunk(self.ident, "admin", 0, self.data[:5])
+        self.queue.chunk(self.ident, "admin", 5, self.data[5:])
+        self.item = self.queue.finish(self.ident, "admin")
+        self.cat.remember([self.item])
+        self.source = self.archive / "Restored" / self.item["staged"]
+        self.destination = self.archive / "Album" / "photo.jpg"
+        self.restart_client()
+        self.fault = None
+        self.requests = []
+        self.api = SimpleNamespace(call=self.request)
+
+    def restart_server(self):
+        if hasattr(self, "db"):
+            self.db.con.close()
+        self.db = DB(self.root / "server.sqlite")
+        self.addCleanup(self.db.con.close)
+        self.db.run("CREATE TABLE IF NOT EXISTS archive_events(id TEXT PRIMARY KEY,at REAL,kind TEXT,src TEXT,dst TEXT,received REAL)")
+        self.cat = PendingCatalogue(self.db)
+        self.storage = LocalStorage(str(self.archive))
+        self.queue = UploadQueue(SimpleNamespace(local=True, enabled=True, storage=self.storage))
+
+        async def thread(fn, *args, **kwargs):
+            return fn(*args)
+
+        scope = dict(app=SimpleNamespace(post=lambda *a, **kw: lambda f: f),
+                     Depends=lambda _: None, require_pc=None, _pc_json=lambda r: r.body,
+                     run_in_threadpool=thread, on_pc=thread, upload_queue=self.queue,
+                     pending_catalogue=self.cat, db=self.db, storage=self.storage,
+                     mine=SimpleNamespace(mu=threading.RLock()), re=re, Path=Path,
+                     hashlib=hashlib, HTTPException=HTTPException,
+                     JSONResponse=lambda x: x, no_store=lambda x: x,
+                     destination_folder=destination_folder, media_name=media_name,
+                     _pending_thumb=AsyncMock(), _pending_details=AsyncMock(),
+                     log=logging.getLogger(__name__), audit=Mock(), ip_of=lambda _: "",
+                     archive_scan=SimpleNamespace(note=Mock()), _notify=Mock(),
+                     clean=lambda s, _: s)
+        # Dispatch to real endpoint bodies; only the transport and unrelated
+        # thumbnail/notification services are substituted.
+        self.complete = production_function("app/main.py", "pc_upload_complete", globals_=scope)
+        self.discard = production_function("app/main.py", "pc_upload_discard", globals_=scope)
+
+    def restart_client(self):
+        with patch.object(sys, "excepthook"):
+            self.client = runpy.run_path(str(ROOT / "pc/photocloud_pc.pyw"))
+        # Redirect the actual persistent journal to an isolated profile.
+        self.client["resume_upload"].__globals__["app_dir"] = lambda: self.profile
+
+    def request(self, method, path, body):
+        self.assertEqual(method, "POST")
+        self.requests.append((path, dict(body)))
+        if self.fault == "before_commit":
+            raise ConnectionError("request lost before server")
+        endpoint = {"/api/pc/uploads/complete": self.complete,
+                    "/api/pc/uploads/discard": self.discard}[path]
+        try:
+            result = asyncio.run(endpoint(SimpleNamespace(body=body)))
+        except HTTPException as error:
+            return httpx.Response(error.status_code, json={"detail": error.detail})
+        if self.fault == "after_commit":
+            raise ConnectionError("response lost after server commit")
+        if self.fault == "tamper_after_ack":
+            self.destination.write_bytes(b"x" * len(self.data))
+        return httpx.Response(200, json=result)
+
+    def resume(self):
+        return self.client["resume_upload"](self.cfg, self.api, self.item)
+
+    def journal(self):
+        return self.client["upload_journal"](self.cfg)
+
+    def assert_recovered(self):
+        self.assertEqual(self.destination.read_bytes(), self.data)
+        self.assertFalse(self.source.exists())
+        self.assertEqual(list(self.destination.parent.iterdir()), [self.destination])
+        self.assertEqual(self.journal(), [])
+        self.assertEqual(self.cat.receipt(self.ident), "Album/photo.jpg")
+        self.assertEqual(len(self.db.run("SELECT * FROM archive_events")), 1)
+        self.assertEqual(len(self.db.run("SELECT * FROM upload_imports")), 1)
+
+    def test_disconnect_before_server_commit_then_both_restart(self):
+        self.fault = "before_commit"
+        with self.assertRaises(ConnectionError):
+            self.resume()
+        self.assertEqual(self.source.read_bytes(), self.data)
+        self.assertEqual(self.destination.read_bytes(), self.data)
+        self.assertIsNone(self.cat.receipt(self.ident))
+        self.assertEqual(len(self.journal()), 1)
+        self.restart_server()
+        self.restart_client()
+        self.fault = None
+        self.client["retry_approved_uploads"](self.cfg, self.api)
+        self.assert_recovered()
+
+    def test_lost_ack_after_commit_then_both_restart(self):
+        self.fault = "after_commit"
+        with self.assertRaises(ConnectionError):
+            self.resume()
+        self.assertEqual(self.cat.receipt(self.ident), "Album/photo.jpg")
+        self.assertTrue(self.source.exists())
+        self.assertEqual(len(self.journal()), 1)
+        self.restart_server()
+        self.restart_client()
+        self.fault = None
+        self.client["retry_approved_uploads"](self.cfg, self.api)
+        self.assert_recovered()
+        self.assertEqual(self.requests[0], self.requests[1])
+
+    def test_destination_corruption_after_ack_preserves_staging_and_journal(self):
+        self.fault = "tamper_after_ack"
+        with self.assertRaises(ValueError):
+            self.resume()
+        self.assertEqual(self.source.read_bytes(), self.data)
+        self.assertEqual(len(self.journal()), 1)
+        self.restart_server()
+        self.restart_client()
+        self.fault = None
+        with self.assertRaises(ValueError):
+            self.resume()
+        self.assertTrue(self.source.exists())
+        self.destination.write_bytes(self.data)
+        self.resume()
+        self.assert_recovered()
+
+    def test_marked_upload_cannot_be_confirmed_and_discard_spares_archive(self):
+        self.cat.mark([self.ident], "admin", True)
+        with self.assertRaises(self.client["ServerError"]):
+            self.resume()
+        self.assertIsNone(self.cat.receipt(self.ident))
+        self.assertEqual(self.source.read_bytes(), self.data)
+        # The archive file must not be deleted even if its name and hash match.
+        response = self.request("POST", "/api/pc/uploads/discard",
+                                {"items": [{"id": self.ident, "sha": self.item["sha"]}]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["deleted"], [self.ident])
+        self.assertFalse(self.source.exists())
+        self.assertEqual(self.destination.read_bytes(), self.data)
