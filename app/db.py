@@ -80,6 +80,10 @@ SCHEMA = [
          guid TEXT NOT NULL DEFAULT '', revoked INTEGER NOT NULL DEFAULT 0)""",
     """CREATE TABLE IF NOT EXISTS vthumbs (
         key TEXT PRIMARY KEY, fmt TEXT NOT NULL, data BLOB NOT NULL) WITHOUT ROWID""",
+    """CREATE TABLE IF NOT EXISTS thumbnail_failures (
+        scope TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL,
+        attempts INTEGER NOT NULL, last_at REAL NOT NULL, scan REAL NOT NULL,
+        reason TEXT NOT NULL, PRIMARY KEY(scope,key,kind)) WITHOUT ROWID""",
     # Эскизы принятого файла живут отдельно от индекса до подтверждённого переноса.
     """CREATE TABLE IF NOT EXISTS upload_previews (
         id TEXT NOT NULL, sha TEXT NOT NULL, kind TEXT NOT NULL, data BLOB NOT NULL,
@@ -443,6 +447,26 @@ class DB:
         return self.run("SELECT path, key, sha, by, at FROM delete_marks ORDER BY at")
 
     # ------------------------------------------------------------ эскизы видео
+
+    def thumbnail_failures(self, scope: str, kind: str) -> dict:
+        return {key: (last_at, scan) for key,last_at,scan in self.run(
+            "SELECT key,last_at,scan FROM thumbnail_failures WHERE scope=? AND kind=?", (scope,kind))}
+
+    def thumbnail_failed(self, scope, key, kind, scan, reason):
+        self.run("""INSERT INTO thumbnail_failures VALUES(?,?,?,1,?,?,?)
+            ON CONFLICT(scope,key,kind) DO UPDATE SET attempts=attempts+1,
+            last_at=excluded.last_at, scan=excluded.scan, reason=excluded.reason""",
+            (scope,key,kind,time.time(),scan,reason[:120]))
+
+    def thumbnail_recovered(self, scope, key, kind):
+        self.run("DELETE FROM thumbnail_failures WHERE scope=? AND key=? AND kind=?", (scope,key,kind))
+
+    def thumbnail_failures_prune(self, scope, keep, kind):
+        gone = [(scope,key,old) for key,old in self.run(
+            "SELECT key,kind FROM thumbnail_failures WHERE scope=?", (scope,))
+            if key not in keep or old != kind]
+        if gone:
+            self.many("DELETE FROM thumbnail_failures WHERE scope=? AND key=? AND kind=?",gone)
 
     def vthumb_get(self, key: str, fmt: str) -> bytes | None:
         r = self.run("SELECT data FROM vthumbs WHERE key = ? AND fmt = ?", (key, fmt))

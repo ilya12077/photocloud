@@ -230,7 +230,8 @@ class Library:
         self.thumbstore = None        # эскизы фото в базе (ThumbStore); задаёт main
         self.snapshot: Path | None = None   # последний список файлов на диске; задаёт main
         self.before_publish = None    # validate confirmed upload transitions before exposing the new index
-        self.on_built = None          # () -> None; после каждого сканирования (main: повреждённые файлы)
+        self.on_built = None          # () -> None; после каждого сканирования
+        self.background_submit = None  # optional shared queue; standalone library retains old behavior
         self.info_total = self.info_done = 0
         self.info_state = ""          # "" | running | stopped | done
         self._info_stop = threading.Event()
@@ -501,11 +502,22 @@ class Library:
                     on_error(self.error)
             return
 
+        if self.background_submit is not None:
+            self._after(storage, photos)
+            return
+        self._collect_dates(storage, photos, folder_list)
+
+    def collect_deferred_dates(self, storage):
+        self._collect_dates(storage, list(self.by_id.values()), list(self._folders), deferred=True)
+
+    def _collect_dates(self, storage, photos, folder_list, deferred=False):
+        generation = self.built_at
         # ---- фаза 2: даты съёмки
         todo = [p for p in photos if p.cache_key() not in self.cache.d and meta.needs_scan(p.ext)]
         if not todo:
-            self.cache.save(keep={p.cache_key() for p in photos})
-            self._after(storage, photos)
+            self.cache.save(keep=None if deferred or self.skipped else {p.cache_key() for p in photos})
+            if not deferred:
+                self._after(storage, photos)
             return
         self.meta_total, self.meta_done = len(todo), 0
         t1 = time.time()
@@ -535,11 +547,18 @@ class Library:
                 if i % 500 == 0:
                     self.cache.save()
         self.meta_done = self.meta_total
-        self.cache.save(keep={p.cache_key() for p in photos})
-        self._publish(photos, folder_list)
+        self.cache.save(keep=None if deferred or self.skipped else {p.cache_key() for p in photos})
+        if deferred:
+            with self._lock:
+                if not self.busy() and self.built_at == generation:
+                    self._publish(photos, folder_list)
+                    self._save_snapshot(photos)
+        else:
+            self._publish(photos, folder_list)
         log.info("даты съёмки: %d файлов за %.1fс, найдено у %d", len(todo), time.time() - t1,
                  sum(1 for p in todo if p.taken))
-        self._after(storage, photos)
+        if not deferred:
+            self._after(storage, photos)
 
     def _after(self, storage, photos: list[Photo]) -> None:
         if self.on_built:
@@ -547,8 +566,9 @@ class Library:
                 self.on_built()
             except Exception:  # noqa: BLE001
                 log.exception("после сканирования")
-        self._collect_info(storage, photos)
-        self.start_hashes(storage)
+        if self.background_submit is None:
+            self._collect_info(storage, photos)
+            self.start_hashes(storage)
 
     # ------------------------------------------------------------ фаза 3: подробности в базу
 
@@ -636,11 +656,14 @@ class Library:
                 while True:
                     ver = self.version
                     self._collect_hashes(storage, list(self.by_id.values()))
-                    if self.version == ver or self.hash_state in ("stopped", "error") or not self.hash_wanted():
+                    if self.background_submit is not None or self.version == ver or self.hash_state in ("stopped", "error") or not self.hash_wanted():
                         return
 
-            self._hthread = threading.Thread(target=run, name="meta-hashes", daemon=True)
-            self._hthread.start()
+            if self.background_submit is not None:
+                self._hthread = self.background_submit("hashes", run)
+            else:
+                self._hthread = threading.Thread(target=run, name="meta-hashes", daemon=True)
+                self._hthread.start()
             return True
 
     def stop_hashes(self) -> None:
@@ -662,8 +685,11 @@ class Library:
                 if self.hash_state not in ("stopped", "error"):
                     self._verify(storage, photos, since)
 
-            self._hthread = threading.Thread(target=run, name="meta-verify", daemon=True)
-            self._hthread.start()
+            if self.background_submit is not None:
+                self._hthread = self.background_submit("verify-hashes", run)
+            else:
+                self._hthread = threading.Thread(target=run, name="meta-verify", daemon=True)
+                self._hthread.start()
             return True
 
     def _verify(self, storage, photos: list[Photo], since: float) -> None:
@@ -732,7 +758,7 @@ class Library:
                     batch = []
         db.hashes_checked_many(batch)
         stopped = self._hash_stop.is_set()
-        self.verify_state = "stopped" if stopped else "error" if aborted else "done"
+        self.verify_state = "stopped" if stopped else "error" if aborted or failures else "done"
         log.info("проверка хешей: %d из %d за %.0fс, не совпало %d%s", self.verify_done - base, self.verify_total - base,
                  time.time() - t0, self.verify_bad, " — остановлено" if stopped else "")
 
@@ -794,6 +820,6 @@ class Library:
                     batch = []
         db.hashes_put_many(batch)
         stopped = self._hash_stop.is_set()
-        self.hash_state = "stopped" if stopped else "error" if aborted else "done"
+        self.hash_state = "stopped" if stopped else "error" if aborted or failures else "done"
         log.info("хеши: %d из %d файлов (%.1f ГБ) за %.0fс%s", self.hash_done, self.hash_total,
                  self.hash_bytes_done / 1_000_000_000, time.time() - t0, " — остановлено" if stopped else "")

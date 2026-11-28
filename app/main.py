@@ -52,7 +52,8 @@ from .passkeys import Passkeys, PasskeyError, rp_for
 from .pc import PcAuth, PcError, delete_message
 from .library import Library, Photo, folder_ok
 from .sched import PRIO_GRID, PRIO_PREFETCH, PRIO_QUICK, PRIO_VIEWER, Gone, Scheduler
-from .storage import RESTORED, RestoreWriter, is_missing, is_read_error, make_storage
+from .storage import RESTORED, RestoreWriter, is_missing, is_read_error, is_connection_error, make_storage
+from .processing import ProcessingQueue
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("photocloud")
@@ -81,6 +82,8 @@ archive_scan = ArchiveScanDebounce(quiet_seconds=20, max_wait_seconds=180)   # �
 download_tickets = DownloadTickets(ttl=180)
 pthumbs = ThumbStore(S.data_dir / "thumbs.db")      # эскизы фото 240/400 — отдельный файл
 library = Library(S.tz, S.meta_threads, db)
+processing = ProcessingQueue()
+library.background_submit = processing.submit
 FFMPEG = video.find_ffmpeg(S.ffmpeg)
 TRANSCODE = bool(S.transcode and FFMPEG and transcode.has_x264(FFMPEG))
 transcoder = transcode.Transcoder(LRUBytes(S.transcode_cache_mb * 1024 * 1024), S.transcode_slots)
@@ -897,7 +900,7 @@ async def _pc_watch() -> None:
                     if library.start_build(storage, _index_error):
                         archive_scan.reset()
                         PC.revived = False
-                _auto_thumbs_tick()
+                _background_index_tick()
             elif PC.wake_at and pc_state(False) == "down" and not PC.wake_notified:
                 PC.wake_notified = True
                 bg(ha.notify("wake_timeout", "Компьютер не проснулся после WoL"))
@@ -2050,27 +2053,42 @@ _upload_warm_task = None
 
 def _queue_upload_previews(items):
     global _upload_warm_task
-    now = time.monotonic()
-    for ident, retry in list(_upload_warm_seen.items()):
-        if retry <= now:
-            _upload_warm_seen.pop(ident, None)
+    scan = library.built_at
+    valid = {item["id"] for item in items}
+    # Keep one entry per version and scan. A new upload is queued immediately.
     for item in items:
         ident = item["id"]
-        if ident not in _upload_warm_seen:
-            _upload_warm_seen[ident] = now + 300
+        stamp = (item["sha"], scan)
+        if _upload_warm_seen.get(ident) != stamp:
+            _upload_warm_seen[ident] = stamp
             _upload_warm_queue[ident] = None
-    if _upload_warm_queue and (_upload_warm_task is None or _upload_warm_task.done()):
-        _upload_warm_task = asyncio.create_task(_warm_upload_previews())
+    if _upload_warm_queue and (_upload_warm_task is None or not _upload_warm_task.is_alive()):
+        _upload_warm_task = processing.submit("upload-media", lambda: asyncio.run_coroutine_threadsafe(
+            _warm_upload_previews(), loop).result())
 
 
 async def _warm_upload_previews():
     # Только один фоновый потребитель; запросы галереи могут присоединяться.
-    while _upload_warm_queue:
-        ident = next(iter(_upload_warm_queue))
+    for ident in list(_upload_warm_queue):
         _upload_warm_queue.pop(ident, None)
-        for kind in ("t", "s"):
+        item = await run_in_threadpool(pending_catalogue.get, ident)
+        if not item:
+            _upload_warm_seen.pop(ident, None)
+            continue
+        key = ident + ":" + item["sha"]
+        scan = library.built_at
+        for variant in ("t", "s"):
+            _, _, kind = _pending_variant(variant)
+            previous = await run_in_threadpool(db.thumbnail_failures, "upload", kind)
+            if not _failure_due(previous.get(key), scan, time.time(), S.index_ttl):
+                continue
             try:
-                await _pending_thumb(ident, kind)
+                await _pending_thumb(ident, variant)
+                if key in previous:
+                    await run_in_threadpool(db.thumbnail_recovered, "upload", key, kind)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    await run_in_threadpool(db.thumbnail_failed, "upload", key, kind, scan, "decode")
             except Exception:
                 log.debug("фоновый эскиз %s пока недоступен", ident)
         try:
@@ -2704,16 +2722,35 @@ class PT:
     thread: threading.Thread | None = None
 
 
+def _failure_due(previous, scan, now, interval):
+    return not previous or (previous[1] != scan and now - previous[0] >= interval)
+
+
+def _thumbnail_retry_plan(scope, kind, photos, have):
+    scan = library.built_at
+    keep = {p.cache_key() for p in photos}
+    if not library.skipped:
+        db.thumbnail_failures_prune(scope, keep, kind)
+    failures = db.thumbnail_failures(scope, kind)
+    now = time.time()
+    for key in failures.keys() & have:
+        db.thumbnail_recovered(scope, key, kind)
+    return scan, failures, [p for p in photos if p.cache_key() not in have
+        and _failure_due(failures.get(p.cache_key()), scan, now, S.index_ttl)]
+
+
 def _pthumbs_run() -> None:
     ks, kt = _pkind("s"), _pkind("t")
+    kind = ks + "|" + kt
     try:
         have_s, have_t = pthumbs.keys(ks), pthumbs.keys(kt)
     except Exception as e:  # noqa: BLE001
         log.warning("эскизы фото: база недоступна (%s)", e)
         PT.state = ""
         return
-    todo = sorted((p for p in library.by_id.values() if not p.video
-                   and not (p.cache_key() in have_s and p.cache_key() in have_t)), key=lambda p: p.date, reverse=True)
+    photos = [p for p in library.by_id.values() if not p.video]
+    scan, failures, todo = _thumbnail_retry_plan("photo", kind, photos, have_s & have_t)
+    todo.sort(key=lambda p: p.date, reverse=True)
     PT.done, PT.total, PT.made, PT.failed, PT.state = 0, len(todo), 0, 0, "running"
     log.info("эскизы фото: считаю %d", len(todo))
     t0 = time.time()
@@ -2729,16 +2766,17 @@ def _pthumbs_run() -> None:
             if t is None:
                 t = _produce(p, S.thumb_size, S.thumb_quality, {})
                 pthumbs.put(k, kt, t)
-            thumb_cache.put(("t", p.id, p.mtime, p.size), t)
             if pthumbs.get(k, ks) is None:
                 sm = render(t, S.thumb_small_size, S.thumb_quality, S.image_format)
                 pthumbs.put(k, ks, sm)
-                thumb_cache.put(("s", p.id, p.mtime, p.size), sm)
+            if k in failures:
+                db.thumbnail_recovered("photo", k, kind)
             PT.made += 1
-        except (ConnectionError, TimeoutError):
-            PT.state = "pc"                           # продолжим автоматически
-            break
-        except Exception:  # noqa: BLE001 — битое фото: не сохраняем, в другой раз попробуем снова
+        except Exception as exc:
+            if is_connection_error(exc) and not (exc.__cause__ and is_missing(exc.__cause__)):
+                PT.state = "pc"
+                break
+            db.thumbnail_failed("photo", k, kind, scan, type(exc).__name__)
             PT.failed += 1
         PT.done += 1
     else:
@@ -2759,8 +2797,7 @@ async def admin_pthumbs_start(request: Request, s: Session = Depends(require_adm
         raise HTTPException(409, "pc down")
     PT.stop.clear()
     # «meta…» — фоновый поток: чтение с ПК уступает эскизам и просмотру
-    PT.thread = threading.Thread(target=_pthumbs_run, name="meta-pthumbs", daemon=True)
-    PT.thread.start()
+    PT.thread = processing.submit("photo-thumbnails", _pthumbs_run)
     audit("pthumbs", s.user, ip_of(request), "запущен подсчёт эскизов фото")
     return no_store(JSONResponse({"ok": True}))
 
@@ -2801,7 +2838,9 @@ def _vthumbs_run() -> None:
         log.warning("эскизы видео: база недоступна (%s)", e)
         VT.state = ""
         return
-    todo = [p for p in library.by_id.values() if p.video and not p.live and p.cache_key() not in have]
+    kind = f"{fmt}:{box}:{S.thumb_quality}"
+    photos = [p for p in library.by_id.values() if p.video and not p.live]
+    scan, failures, todo = _thumbnail_retry_plan("video", kind, photos, have)
     VT.done, VT.total, VT.made, VT.failed, VT.audio, VT.state = 0, len(todo), 0, 0, 0, "running"
     log.info("эскизы видео: считаю %d", len(todo))
     t0 = time.time()
@@ -2810,20 +2849,23 @@ def _vthumbs_run() -> None:
             VT.state = "stopped"
             break
         try:
-            if db.vthumb_get(p.cache_key(), fmt) is not None or db.vthumb_get(p.cache_key(), "audio") is not None:
-                VT.done += 1
-                continue
-            data = _produce(p, box, S.thumb_quality, {})
-            db.vthumb_put(p.cache_key(), fmt, data)
-            thumb_cache.put(("s", p.id, p.mtime, p.size), data)
+            k = p.cache_key()
+            if db.vthumb_get(k, fmt) is None and db.vthumb_get(k, "audio") is None:
+                data = _produce(p, box, S.thumb_quality, {})
+                db.vthumb_put(k, fmt, data)
+            if k in failures:
+                db.thumbnail_recovered("video", k, kind)
             VT.made += 1
         except video.NoVideo:
             if library.mark_audio(p):
                 VT.audio += 1
-        except (ConnectionError, TimeoutError):
-            VT.state = "pc"                           # продолжим автоматически
-            break
-        except Exception:  # noqa: BLE001 — битое видео: пропускаем
+            if k in failures:
+                db.thumbnail_recovered("video", k, kind)
+        except Exception as exc:
+            if is_connection_error(exc) and not (exc.__cause__ and is_missing(exc.__cause__)):
+                VT.state = "pc"
+                break
+            db.thumbnail_failed("video", k, kind, scan, type(exc).__name__)
             VT.failed += 1
         VT.done += 1
     else:
@@ -2842,8 +2884,7 @@ async def admin_vthumbs_start(request: Request, s: Session = Depends(require_adm
         raise HTTPException(409, "pc down")
     VT.stop.clear()
     # «meta…» — фоновый поток: чтение с ПК уступает эскизам и просмотру
-    VT.thread = threading.Thread(target=_vthumbs_run, name="meta-vthumbs", daemon=True)
-    VT.thread.start()
+    VT.thread = processing.submit("video-thumbnails", _vthumbs_run)
     audit("vthumbs", s.user, ip_of(request), "запущен подсчёт эскизов видео")
     return no_store(JSONResponse({"ok": True}))
 
@@ -2854,30 +2895,50 @@ async def admin_vthumbs_stop(_: Session = Depends(require_admin)):
     return no_store(JSONResponse({"ok": True}))
 
 
-# A single background pass of each kind; retry incomplete entries at most
-# every ten minutes, immediately after a new index, or after a connection loss.
+# One pass per successful index. A transient connection failure can resume
+# without waiting ten minutes; individual decoding failures cannot loop.
 _thumb_pass = {}
 
 
 def _auto_thumbs_tick():
-    if not PC.up or not library.by_id or library.state == "building":
+    if not PC.up or not library.by_id or library.state != "ready":
         return
     now = time.monotonic()
     signature = (library.built_at, _pkind("s"), _pkind("t"))
     for job, target, enabled, name in (
-        (PT, _pthumbs_run, True, "meta-pthumbs"),
-        (VT, _vthumbs_run, bool(FFMPEG), "meta-vthumbs"),
+        (PT, _pthumbs_run, True, "photo-thumbnails"),
+        (VT, _vthumbs_run, bool(FFMPEG), "video-thumbnails"),
     ):
         if not enabled or (job.thread is not None and job.thread.is_alive()):
             continue
         last_sig, last_at = _thumb_pass.get(name, (None, float("-inf")))
-        delay = 30 if job.state in ("pc", "") else 600
-        if last_sig == signature and now - last_at < delay:
+        if last_sig == signature and (job.state not in ("pc", "") or now - last_at < 30):
             continue
         job.stop.clear()
         _thumb_pass[name] = (signature, now)
-        job.thread = threading.Thread(target=target, name=name, daemon=True)
-        job.thread.start()
+        job.thread = processing.submit(name, target)
+
+
+def _background_index_tick():
+    # The directory listing runs independently; all heavy work shares the queue.
+    if not PC.up or library.state != "ready":
+        return
+    sig = library.built_at
+    if _thumb_pass.get("index-work") != sig:
+        # Keep a follow-up when an older pass is still active.
+        active = processing.snapshot()
+        busy = {active["active"], *active["waiting"]}
+        if not ({"dates", "metadata", "damage-check"} & busy):
+            _thumb_pass["index-work"] = sig
+            processing.submit("dates", lambda: library.collect_deferred_dates(storage))
+            processing.submit("metadata", lambda: library._collect_info(storage, list(library.by_id.values())))
+            processing.submit("damage-check", lambda: _safe(_damaged_check))
+    _auto_thumbs_tick()
+    if tokens.any() and not library.hash_busy():
+        hash_sig = (sig, bool(tokens.any()))
+        if _thumb_pass.get("hashes") != hash_sig:
+            if library.start_hashes(storage):
+                _thumb_pass["hashes"] = hash_sig
 
 
 @app.post("/api/admin/info/stop", dependencies=[Depends(require_csrf)])
@@ -3210,7 +3271,7 @@ def _damaged_check(force: bool = False) -> None:
 
 
 def _after_scan() -> None:
-    threading.Thread(target=lambda: _safe(_damaged_check), name="meta-damaged", daemon=True).start()
+    # Heavy processing is dispatched by _background_index_tick.
     # Журнал событий изменённого архива больше не нужен после полного обхода.
     # Не чистим его при пропущенных папках, чтобы не подтвердить ложные удаления.
     if not library.skipped and library.built_at:
@@ -4058,6 +4119,9 @@ async def admin_overview(_: Session = Depends(require_admin)):
     vt_n, vt_b = await run_in_threadpool(db.vthumb_stats)
     pt_n, pt_b = await run_in_threadpool(pthumbs.stats, (_pkind("s"), _pkind("t")))
     return no_store(JSONResponse({
+        "processing": processing.snapshot(),
+        "thumbnail_failures": await run_in_threadpool(db.run,
+            "SELECT scope,count(DISTINCT key) FROM thumbnail_failures GROUP BY scope"),
         "pthumbs": {"stored": pt_n, "bytes": pt_b, "photos": len(photos) - videos, "state": PT.state, "done": PT.done,
                     "total": PT.total, "failed": PT.failed},
         "hidden": n_hidden,

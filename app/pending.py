@@ -30,6 +30,8 @@ class PendingCatalogue:
                     previous = con.execute("SELECT sha FROM upload_catalogue WHERE id=?", (ident,)).fetchone()
                     if previous and previous[0] != sha:
                         _clear_state(con, state_path(ident, previous[0]))
+                    if previous and previous[0] != sha:
+                        con.execute("DELETE FROM thumbnail_failures WHERE scope='upload' AND key=?", (ident+":"+previous[0],))
                     con.execute("DELETE FROM upload_delete_marks WHERE id=? AND sha<>?", (ident, sha))
                     con.execute("DELETE FROM upload_previews WHERE id=? AND sha<>?", (ident, sha))
                     con.execute("""INSERT INTO upload_catalogue(id,sha,manifest) VALUES(?,?,?)
@@ -53,6 +55,8 @@ class PendingCatalogue:
         row = con.execute("SELECT sha FROM upload_catalogue WHERE id=?", (ident,)).fetchone()
         con.execute("DELETE FROM upload_delete_marks WHERE id=?", (ident,))
         con.execute("DELETE FROM upload_catalogue WHERE id=?", (ident,))
+        if row:
+            con.execute("DELETE FROM thumbnail_failures WHERE scope='upload' AND key=?", (ident+":"+row[0],))
         if not con.execute("SELECT 1 FROM upload_imports WHERE id=?", (ident,)).fetchone():
             if row:
                 _clear_state(con, state_path(ident, row[0]))
