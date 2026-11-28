@@ -187,14 +187,19 @@ class UploadedFilesStartupTests(unittest.TestCase):
             upload_items=[], upload_by_id={}, _uploads_known=None,
             _up_active_id=None, up_thumbs={}, up_asked=set(), up_no_thumb=set(),
             up_gen=1, _up_layout=Mock(), _up_render=Mock(),
-            _up_selection_changed=Mock(), up_status=Mock())
+            _up_selection_changed=Mock(), up_status=Mock(), marked_uploads={}, _marked_show=Mock())
         object_under_test.up_tree.selection.return_value = ()
         object_under_test.up_tree.get_children.return_value = ()
         object_under_test.up_canvas.yview.return_value = (0.0, 1.0)
         loaded = [{"id": "0" * 32, "name": "test.jpg", "folder": "Photos",
                    "size": 100, "user": "admin"}]
         with patch.object(self.module["messagebox"], "showinfo") as shown:
-            api._up_show(object_under_test, loaded, [], "")
+            marked = dict(loaded[0], id="1" * 32, delete_at=123)
+            api._up_show(object_under_test, loaded + [marked], [], "")
+            self.assertEqual(object_under_test.upload_items, loaded)
+            object_under_test._marked_show.assert_called_once_with([marked])
+            self.assertEqual(set(object_under_test.upload_by_id), {loaded[0]["id"]})
+            self.assertEqual(object_under_test._uploads_known, {loaded[0]["id"], marked["id"]})
             mock_root.after.assert_called_once()
             callback = mock_root.after.call_args.args[1]
             callback()
@@ -254,6 +259,14 @@ class UploadedFilesStartupTests(unittest.TestCase):
             self.assertEqual(calls[0][0],calls[1][0])
             self.assertNotEqual(calls[0][1],calls[1][1])
             self.assertFalse(app.busy)
+
+    def test_marked_uploads_use_upload_discard_not_archive_delete(self):
+        cls = self.module["App"]
+        item = {"id": "a" * 32, "name": "photo.jpg", "sha": "b" * 64, "size": 100, "delete_at": 123}
+        app = SimpleNamespace(marked_uploads={item["id"]: item}, marked_tree=Mock(), _up_delete=Mock())
+        app.marked_tree.selection.return_value = (item["id"], "stale")
+        cls._marked_delete(app)
+        app._up_delete.assert_called_once_with([item])
 
     def test_delete_requires_confirmation_before_api_call(self):
         cls = self.module["App"]

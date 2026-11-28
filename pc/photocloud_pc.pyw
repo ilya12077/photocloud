@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.19"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.20"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -993,6 +993,8 @@ class App:
         self._restore_startup_checked = False           # проверка восстановленных копий один раз при запуске
         self.upload_items = []
         self.upload_by_id = {}
+        self.marked_uploads = {}
+        self._marked_preview_img = None
         self._uploads_known = None
         self._up_refreshing = False
         self.up_thumbs = {}                     # миниатюры загруженных фото по ID
@@ -1027,8 +1029,16 @@ class App:
         self.nb = ttk.Notebook(self.root)
         self.nb.pack(fill="both", expand=True)
         main = ttk.Frame(self.nb)
+        self.delete_tab = main
         self.nb.add(main, text="Удаление")
-        self._build_main(main)
+        self.delete_views = ttk.Notebook(main)
+        self.delete_views.pack(fill="both", expand=True)
+        gallery_marks = ttk.Frame(self.delete_views)
+        self.delete_views.add(gallery_marks, text="Из галереи")
+        self._build_main(gallery_marks)
+        self.marked_upload_tab = ttk.Frame(self.delete_views)
+        self.delete_views.add(self.marked_upload_tab, text="Из загрузок")
+        self._build_marked_uploads(self.marked_upload_tab)
         uploads = ttk.Frame(self.nb)
         self.upload_tab = uploads
         self.nb.add(uploads, text="Загруженные")
@@ -1055,7 +1065,6 @@ class App:
         self.b_up_move.pack(side="left")
         self.b_up_delete = ttk.Button(actions, text="Удалить выбранные из загрузок", command=self._up_delete)
         self.b_up_delete.pack(side="left", padx=(10, 0))
-        ttk.Button(actions, text="Выделить помеченные", command=self._up_select_marked).pack(side="left", padx=(8, 0))
         self.up_status = ttk.Label(tab, text="Новые загрузки появятся здесь автоматически",
                                    padding=(12, 3, 12, 10))
         self.up_status.pack(fill="x")
@@ -1321,7 +1330,7 @@ class App:
         self.thumb_pool.submit(load)
 
     def _on_pc_tab_changed(self, _event=None) -> None:
-        if self.nb.select() == str(self.upload_tab):
+        if self.nb.select() in (str(self.upload_tab), str(self.delete_tab)):
             self.refresh_uploads()
 
     def _poll_uploads(self) -> None:
@@ -1355,35 +1364,39 @@ class App:
         self._up_refreshing = False
         if error:
             self.up_status.configure(text="Не удалось получить очередь: " + error)
+            self.marked_status.configure(text="Не удалось обновить список: " + error)
             return
         old_selected = set(self.up_tree.selection())
         # Автообновление списка не должно прокручивать вкладку к первой
         # карточке: остаёмся на позиции последнего выбранного файла.
         scroll_position = self.up_canvas.yview()[0] if self.upload_items else 0.0
+        self._marked_show([item for item in items if item.get("delete_at")])
         self.upload_items = sorted(
-            items,
+            (item for item in items if not item.get("delete_at")),
             key=lambda it: ((it.get("folder") or "").casefold(),
                             it.get("folder") or "", -float(it.get("created") or 0),
                             (it.get("name") or "").casefold()))
         self.upload_by_id = {item["id"]: item for item in self.upload_items}
         present = set(self.upload_by_id)
-        self.up_thumbs = {ident: raw for ident, raw in self.up_thumbs.items() if ident in present}
+        self.up_thumbs = {ident: raw for ident, raw in self.up_thumbs.items() if ident in present or ident in self.marked_uploads}
         self.up_asked.difference_update(self.up_no_thumb)
         self.up_no_thumb.clear()
         self.up_asked.intersection_update(present)
         initial = self._uploads_known is None
-        if not initial and present - self._uploads_known:
+        all_ids = {item["id"] for item in items}
+        if not initial and all_ids - self._uploads_known:
             self.root.bell()
-        self._uploads_known = present
+        self._uploads_known = all_ids
         if initial and items:
             # Отдельное уведомление при запуске, не повторяется раз в 30 секунд.
             count = len(items)
             self.root.after(700, lambda: messagebox.showinfo(
                 APP, f"Есть новые загруженные файлы: {count}.\n\n"
                      "Файлы находятся в Restored и ещё не добавлены в галерею.\n"
-                     "Откройте вкладку «Загруженные»: там доступны превью, "
-                     "перенос по одному или группой и удаление ненужных файлов."))
-        self.nb.tab(self.upload_tab, text=f"Загруженные ({len(items)})" if items else "Загруженные")
+                     "Откройте вкладку «Загруженные» для переноса в галерею. "
+                     "Помеченные на удаление находятся во вкладке «Удаление → Из загрузок»."))
+        n = len(self.upload_items)
+        self.nb.tab(self.upload_tab, text=f"Загруженные ({n})" if n else "Загруженные")
         self.up_tree.delete(*self.up_tree.get_children())
         self.up_groups = {}
         for item in self.upload_items:
@@ -1405,9 +1418,8 @@ class App:
         self.up_canvas.yview_moveto(scroll_position)
         self._up_render()
         self._up_selection_changed()
-        marked = sum(bool(i.get("delete_at")) for i in items)
-        self.up_status.configure(text=f"Загруженные: {len(items)}. Помечено на удаление: {marked}. "
-                              "Выберите файлы для переноса в заданные при загрузке папки или для удаления из Restored.")
+        self.up_status.configure(text=f"Загруженные: {n}. Помеченные на удаление — во вкладке «Удаление → Из загрузок». "
+                              "Выберите файлы для переноса в галерею или удаления из Restored.")
 
     def _up_select_all(self):
         self.up_tree.selection_set(list(self.upload_by_id))
@@ -1415,11 +1427,87 @@ class App:
             self._up_active_id = self.upload_items[-1]["id"]
         self._up_selection_changed()
 
-    def _up_select_marked(self):
-        ids = [i["id"] for i in self.upload_items if i.get("delete_at")]
-        self.up_tree.selection_set(ids)
-        self._up_active_id = ids[-1] if ids else None
-        self._up_selection_changed()
+    def _build_marked_uploads(self, tab):
+        actions = ttk.Frame(tab, padding=12)
+        actions.pack(fill="x")
+        ttk.Button(actions, text="Обновить список", command=self.refresh_uploads).pack(side="left")
+        ttk.Button(actions, text="Выбрать все",
+                   command=lambda: self.marked_tree.selection_set(list(self.marked_uploads))).pack(side="left", padx=8)
+        ttk.Button(actions, text="Снять выбор",
+                   command=lambda: self.marked_tree.selection_remove(self.marked_tree.selection())).pack(side="left")
+        ttk.Button(actions, text="Удалить выбранные окончательно",
+                   command=self._marked_delete).pack(side="left", padx=8)
+        self.marked_status = ttk.Label(tab, text="Загрузка списка…", padding=(12, 0, 12, 8))
+        self.marked_status.pack(fill="x")
+        ttk.Label(tab, text="Файлы из Restored ещё не входят в галерею. Снять пометку можно на сайте.",
+                  padding=(12, 0, 12, 8)).pack(fill="x")
+        body = ttk.Frame(tab, padding=(12, 0, 12, 12))
+        body.pack(fill="both", expand=True)
+        preview = ttk.Frame(body, padding=8)
+        preview.pack(side="right", fill="y")
+        self.marked_preview = ttk.Label(preview, text="Выберите файл для предпросмотра")
+        self.marked_preview.pack()
+        self.marked_tree = ttk.Treeview(body, columns=("name", "folder", "size", "user"),
+                                       show="headings", selectmode="extended")
+        for key, label, width in (("name", "Файл", 220), ("folder", "Папка назначения", 160),
+                                  ("size", "Размер", 90), ("user", "Загрузил", 100)):
+            self.marked_tree.heading(key, text=label)
+            self.marked_tree.column(key, width=width)
+        scroll = ttk.Scrollbar(body, orient="vertical", command=self.marked_tree.yview)
+        scroll.pack(side="right", fill="y")
+        self.marked_tree.configure(yscrollcommand=scroll.set)
+        self.marked_tree.pack(side="left", fill="both", expand=True)
+        self.marked_tree.bind("<<TreeviewSelect>>", self._marked_selection)
+
+    def _marked_show(self, items):
+        selected = set(self.marked_tree.selection())
+        self.marked_uploads = {item["id"]: item for item in items}
+        self.marked_tree.delete(*self.marked_tree.get_children())
+        for item in sorted(items, key=lambda it: (it.get("folder", "").casefold(), it["name"].casefold())):
+            self.marked_tree.insert("", "end", iid=item["id"],
+                                    values=(item["name"], item.get("folder") or "корень",
+                                            human(item["size"]), item.get("user", "")))
+        self.marked_tree.selection_set([ident for ident in selected if ident in self.marked_uploads])
+        n = len(items)
+        self.delete_views.tab(self.marked_upload_tab, text=f"Из загрузок ({n})" if n else "Из загрузок")
+        self.marked_status.configure(text=f"Помечено на удаление: {n}")
+        self._marked_selection()
+
+    def _marked_selection(self, _event=None):
+        selected = self.marked_tree.selection()
+        ident = selected[-1] if selected else None
+        self._marked_preview_img = None
+        self.marked_preview.configure(image="", text="Загружаю превью…" if ident else "Выберите файл для предпросмотра")
+        if not ident or ident not in self.marked_uploads:
+            return
+
+        def worker():
+            raw = self.up_thumbs.get(ident)
+            if raw is None:
+                try:
+                    r = self.api.call("GET", f"/api/pc/uploads/{ident}/thumb")
+                    raw = r.content if r.status_code == 200 else b""
+                except Exception:
+                    raw = b""
+            def show():
+                selected = self.marked_tree.selection()
+                if not selected or selected[-1] != ident or ident not in self.marked_uploads:
+                    return
+                try:
+                    img = decode_upload_preview(raw)
+                    img.thumbnail((220, 180))
+                    self._marked_preview_img = ImageTk.PhotoImage(img)
+                    self.marked_preview.configure(image=self._marked_preview_img, text="")
+                    self.up_thumbs[ident] = raw
+                except Exception:
+                    self.marked_preview.configure(text="Превью недоступно")
+            self.ui(show)
+        self.thumb_pool.submit(worker)
+
+    def _marked_delete(self):
+        items = [self.marked_uploads[ident] for ident in self.marked_tree.selection()
+                 if ident in self.marked_uploads]
+        self._up_delete(items)
 
     def _up_clear_selection(self):
         self.up_tree.selection_remove(self.up_tree.selection())
@@ -1489,21 +1577,22 @@ class App:
             self.ui(show)
         threading.Thread(target=worker, daemon=True).start()
 
-    def _up_delete(self) -> None:
+    def _up_delete(self, items=None) -> None:
         """Подтверждённое удаление только полученных веб-загрузок из Restored."""
-        ids = [ident for ident in self.up_tree.selection() if ident in self.upload_by_id]
-        if self.busy or not ids:
+        if items is None:
+            items = [self.upload_by_id[ident] for ident in self.up_tree.selection() if ident in self.upload_by_id]
+        if self.busy or not items:
             messagebox.showinfo(APP, "Выберите одну или несколько загруженных карточек.")
             return
-        total = sum(self.upload_by_id[ident]["size"] for ident in ids)
+        total = sum(item["size"] for item in items)
         if not messagebox.askyesno(
-            APP, f"Удалить {len(ids)} загруженных файлов ({human(total)}) из Restored?\n\n"
+            APP, f"Удалить {len(items)} загруженных файлов ({human(total)}) из Restored?\n\n"
                  "Файлы будут удалены с ПК окончательно и НЕ попадут в основную галерею.\n"
                  "Файлы основной галереи и восстановленные копии затронуты не будут.\n\n"
                  "Отменить это действие после удаления нельзя."
         ):
             return
-        entries = [{"id":ident, "sha":self.upload_by_id[ident]["sha"]} for ident in ids]
+        entries = [{"id":item["id"], "sha":item["sha"]} for item in items]
         self.busy = True
         self.b_up_delete.state(["disabled"])
         self.b_up_move.state(["disabled"])
@@ -2183,6 +2272,8 @@ class App:
 
     # ---- действия
     def delete(self) -> None:
+        if self.busy:
+            return
         picked = [it for it in self.items if it["pick"] and it["state"] == "ok"]
         skip = sum(1 for it in self.items if it["pick"] and it["state"] != "ok")
         if not picked:
@@ -2358,6 +2449,8 @@ class App:
                                       "у всех, кто их скрыл, — файлы снова появятся в ленте.")
 
     def _send(self, url: str, question: str) -> None:
+        if self.busy:
+            return
         picked = [it["path"] for it in self.items if it["pick"]]
         if not picked:
             messagebox.showinfo(APP, "Ничего не выбрано.")
