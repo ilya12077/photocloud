@@ -245,7 +245,7 @@ class Library:
         self._hash_stop = threading.Event()
         self._hlock = threading.Lock()
         self._hthread: threading.Thread | None = None
-        # проверка хешей: заново читаем файлы и сверяем с базой (раз в месяц или по кнопке)
+        # проверка хешей: заново читаем файлы и сверяем с базой (раз в 90 дней или по кнопке)
         self.verify_state = ""        # "" | running | stopped | done | error
         self.verify_total = self.verify_done = self.verify_bad = 0
         self.verify_bytes_total = self.verify_bytes_done = 0

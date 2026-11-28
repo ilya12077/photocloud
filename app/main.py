@@ -3116,7 +3116,7 @@ def _hash_read(p, stop) -> str | None:
 
 library.hash_reader = _hash_file
 
-VERIFY_EVERY = 30 * 86400        # полная сверка хешей с файлами — раз в 30 дней
+VERIFY_EVERY = 90 * 86400        # полная сверка хешей и сохранённых эскизов — раз в 90 дней
 _verify_checked = 0.0
 
 
@@ -3360,7 +3360,7 @@ _verify_attempt = None
 
 
 def _verify_tick() -> None:
-    """Раз в минуту, пока ПК включён: начать проверку, если прошёл месяц, продолжить прерванную,
+    """Раз в минуту, пока ПК включён: начать проверку, если прошло 90 дней, продолжить прерванную,
     отметить завершённую. Отметки — в базе (kv): verify_last, verify_since, verify_paused."""
     global _verify_checked, _verify_attempt
     now = time.time()
@@ -3369,7 +3369,7 @@ def _verify_tick() -> None:
     _verify_checked = now
     last, since = db.kv_get("verify_last"), db.kv_get("verify_since")
     if last is None:
-        db.kv_set("verify_last", now)       # хеши только что посчитаны — первая сверка через месяц
+        db.kv_set("verify_last", now)       # хеши только что посчитаны — первая сверка через 90 дней
         return
     if since and library.verify_state == "done" and not db.hashes_unchecked(float(since)) and not _unhashed():
         db.kv_set("verify_last", now)
