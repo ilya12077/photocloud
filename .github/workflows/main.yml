@@ -17,10 +17,13 @@ on:
   push:
     branches: [master, beta]
     paths:
-      - app/VERSION
-      - app/static/**
-      - tests/gallery_days_browser.cjs
-      - .github/workflows/main.yml
+      - 'app/**'
+      - 'pc/**'
+      - 'backup/**'
+      - 'tests/**'
+      - Dockerfile
+      - docker-compose.yml
+      - '.github/workflows/**'
 
 jobs:
   gallery_layout:
@@ -58,6 +61,8 @@ jobs:
           python -m pip install -r app/requirements.txt
           python -m compileall -q app
           node --check app/static/app.js
+          node --check app/static/admin.js
+          python -m py_compile pc/photocloud_pc.pyw backup/photocloud_backup.pyw
           python -m unittest discover -s tests -v
 
       - name: Start PhotoCloud and check HTTP responses

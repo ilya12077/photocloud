@@ -223,6 +223,54 @@ const assert=require('node:assert/strict');
  assert(pendingThumbRequests>=2);
  await page.unroute(pattern);
  fs.unlinkSync(videoPath);
+ // A real JPEG, not a byte-string pretending to be an image.
+ const jpeg=fs.readFileSync(path.join(process.env.LOCAL_ROOT,'photo-000.jpg'));
+ const jpgStart=await page.request.post(base+'/api/upload/start',{headers:csrf,data:{name:'regression-real.jpg',folder:'Regression',size:jpeg.length,mtime:1700000000}});
+ assert.equal(jpgStart.status(),200,await jpgStart.text());
+ const jpgId=(await jpgStart.json()).id, pid='upload:'+jpgId;
+ const jpgChunk=await page.request.post(base+'/api/upload/'+jpgId+'/chunk',{headers:{...csrf,'x-upload-offset':'0','content-type':'application/octet-stream'},data:jpeg});
+ assert.equal(jpgChunk.status(),200,await jpgChunk.text());
+ const jpgFinish=await page.request.post(base+'/api/upload/'+jpgId+'/finish',{headers:csrf,data:{}});
+ assert.equal(jpgFinish.status(),200,await jpgFinish.text());
+ for(const kind of ['s','t','m','q','p']){
+   const thumb=await page.request.get(base+'/api/upload/'+jpgId+'/thumb?kind='+kind,{timeout:120000});
+   assert.equal(thumb.status(),200,'JPEG '+kind+' '+await thumb.text().then(x=>x.slice(0,100)));
+   assert.equal((await thumb.body()).toString('ascii',8,12),'WEBP');
+ }
+ const details=await page.request.get(base+'/api/info/'+encodeURIComponent(pid));
+ assert.equal(details.status(),200,await details.text());
+ assert.equal((await details.json()).width,480);
+ const original=await page.request.get(base+'/api/upload/'+jpgId+'/media?dl=1');
+ assert.equal(original.status(),200);
+ assert.deepEqual(await original.body(),jpeg);
+ assert.match(original.headers()['content-disposition'],/^attachment/);
+ async function post(url,data){
+   const res=await page.request.post(base+url,{headers:csrf,data});
+   assert.equal(res.status(),200,url+': '+await res.text());
+   return res.json();
+ }
+ async function item(){
+   return (await (await page.request.get(base+'/api/upload/list')).json()).items.find(i=>i.id===jpgId);
+ }
+ await post('/api/star',{ids:[pid],on:true});
+ assert.equal((await item()).starred,true);
+ await post('/api/hide',{ids:[pid]});
+ assert.equal((await item()).hidden_here,true);
+ await post('/api/unhide',{ids:[pid]});
+ assert.equal((await item()).hidden_here,false);
+ await post('/api/group',{ids:[pid,'upload:'+uploadId]});
+ assert((await item()).group);
+ await post('/api/ungroup',{ids:[pid]});
+ assert.equal((await item()).group,'');
+ await post('/api/upload/marks',{ids:[pid],on:true});
+ assert((await item()).delete_at);
+ // A web session, even admin, may mark but cannot physically discard.
+ const denied=await page.request.post(base+'/api/pc/uploads/discard',{headers:csrf,data:{items:[{id:jpgId,sha:(await item()).sha}]}});
+ assert.equal(denied.status(),401);
+ const sourcePath=path.join(process.env.LOCAL_ROOT,'Restored','PhotoCloud-Uploads',jpgId,'regression-real.jpg');
+ assert.deepEqual(fs.readFileSync(sourcePath),jpeg);
+ await post('/api/upload/marks',{ids:[pid],on:false});
+ assert(!(await item()).delete_at);
  await page.screenshot({path:output+'/mobile-upload.png'});
  assert.equal(errors.length,0,errors.join('\n'));console.log(JSON.stringify(results));await browser.close();
 })().catch(e=>{console.error(e);process.exit(1)});
