@@ -1921,8 +1921,11 @@ def _finish_upload_imports():
         try:
             # Повторно проверить оригинал, прежде чем привязывать результаты
             # обработки: файл мог измениться между ACK и обходом индекса.
+            digest = hashlib.sha256()
             with storage.open(destination) as f:
-                actual = hashlib.file_digest(f, "sha256").hexdigest()
+                for part in iter(lambda: f.read(2*1024*1024), b""):
+                    digest.update(part)
+            actual = digest.hexdigest()
             stamp = storage.file_stamp(destination)
             if actual != sha or not stamp or stamp[0] != size or int(stamp[1]) != mtime:
                 log.warning("перенесённый файл изменился: %s", destination)
@@ -2139,7 +2142,13 @@ class ClientGone(Exception):
     pass
 
 
+def _media_open(p):
+    return _pending_open(p.id[7:]) if p.id.startswith("upload:") else storage.open(p.rel)
+
+
 def _video_src(p) -> tuple[str, str]:
+    if p.id.startswith("upload:"):
+        return _pending_video_src(p.id[7:])
     if hasattr(storage, "local_path"):
         return "file:" + str(storage.local_path(p.rel)), "file"
     host = "127.0.0.1" if S.bind in ("0.0.0.0", "127.0.0.1") else S.bind
@@ -2830,17 +2839,15 @@ async def original(request: Request, pid: str = PathParam(pattern=ID_RE), s: Ses
 
 @app.post("/api/download/prepare", dependencies=[Depends(require_csrf)])
 async def prepare_download(request: Request, s: Session = Depends(require_user)):
-    data = await read_json(request, limit=HIDE_MAX * 12 + 100)
+    data = await read_json(request, limit=HIDE_MAX * 48 + 100)
     ids = data.get("ids")
     if not isinstance(ids, list) or not 50 < len(ids) <= HIDE_MAX or not all(
-        isinstance(pid, str) and re.fullmatch(ID_RE, pid) for pid in ids
+        isinstance(pid, str) and re.fullmatch(MEDIA_ID_RE, pid) for pid in ids
     ) or len(set(ids)) != len(ids):
         raise HTTPException(400, "нужно выбрать от 51 до 10000 разных файлов")
     # Перед выдачей ссылки проверить КАЖДЫЙ файл, не пропускать недоступные
     # молча: размер архива и безопасность должны соответствовать запросу.
-    files = [library.get(pid) for pid in ids]
-    if any(not visible(s, p) for p in files):
-        raise HTTPException(404, "один из выбранных файлов больше недоступен")
+    files = [await _view_media(pid, s) for pid in ids]
     ticket = download_tickets.issue(s.user, s.sid, ids)
     return no_store(JSONResponse({"url": f"/api/download/zip/{ticket}", "count": len(ids)}))
 
@@ -2851,15 +2858,15 @@ async def download_zip(ticket: str = PathParam(pattern=r"^[A-Za-z0-9_-]{32}$"),
     ids = download_tickets.take(s.user, s.sid, ticket)
     if ids is None:
         raise HTTPException(404, "ссылка на архив истекла или уже использована")
-    files = [library.get(pid) for pid in ids]
-    if any(not visible(s, p) for p in files):
-        raise HTTPException(404, "один из выбранных файлов больше недоступен")
+    files = [await _view_media(pid, s) for pid in ids]
     if not await PC.is_up():
         raise HTTPException(503, "pc")
     # Синхронный генератор StreamingResponse выполняет чтение SMB в пуле
     # потоков по одному куску за раз и учитывает backpressure браузера.
     name = "photocloud-" + time.strftime("%Y%m%d-%H%M%S") + ".zip"
-    return StreamingResponse(iter_zip_originals(files, storage.open),
+    # Only IDs resolved and authorised above enter this map, never user paths.
+    sources = {p.rel: p for p in files}
+    return StreamingResponse(iter_zip_originals(files, lambda rel: _media_open(sources[rel])),
                              media_type="application/zip", headers={
         "content-disposition": f'attachment; filename="{name}"',
         "cache-control": "private, no-store",
@@ -3716,9 +3723,24 @@ async def image(request: Request, kind: str = PathParam(pattern=r"^[stmqp]$"),
 
 # ---------------------------------------------------------------- видео: HLS на лету
 
-def _vid(pid: str, s: Session):
+async def _view_media(pid, s):
+    if pid.startswith("upload:"):
+        if s.role != "admin":
+            raise HTTPException(404)
+        item, p = await _pending_photo(pid[7:], offline=True)
+        items = await run_in_threadpool(pending_catalogue.items)
+        decorated = await run_in_threadpool(_decorate_pending, items)
+        p.live = next((i["live"] for i in decorated if i["id"] == item["id"]), "")
+        return p
     p = library.get(pid)
-    if not visible(s, p) or not p.video:
+    if not visible(s, p):
+        raise HTTPException(404)
+    return p
+
+
+async def _vid(pid: str, s: Session):
+    p = await _view_media(pid, s)
+    if not p.video:
         raise HTTPException(404)
     if not TRANSCODE:
         raise HTTPException(404, "transcode off")
@@ -3732,7 +3754,7 @@ async def _duration(p) -> float:
         try:
             if media_worker.enabled():
                 transcoder.durations[k] = await asyncio.to_thread(media_worker.request, "duration",
-                    lambda: storage.open(p.rel), ext=p.ext)
+                    lambda: _media_open(p), ext=p.ext)
             else:
                 transcoder.durations[k] = await asyncio.to_thread(
                     transcode.probe_duration, FFMPEG, src, prot, video.DEMUXER[p.ext])
@@ -3747,9 +3769,9 @@ async def _duration(p) -> float:
 
 
 @app.get("/vid/{pid}/{profile}/index.m3u8")
-async def vid_playlist(pid: str = PathParam(pattern=ID_RE), profile: str = PathParam(pattern=r"^eco$"),
+async def vid_playlist(pid: str = PathParam(pattern=MEDIA_ID_RE), profile: str = PathParam(pattern=r"^eco$"),
                        s: Session = Depends(require_user)):
-    p = _vid(pid, s)
+    p = await _vid(pid, s)
     if not await PC.is_up():
         raise HTTPException(503, "pc")
     d = await _duration(p)
@@ -3758,10 +3780,10 @@ async def vid_playlist(pid: str = PathParam(pattern=ID_RE), profile: str = PathP
 
 
 @app.get("/vid/{pid}/{profile}/{n}.ts")
-async def vid_segment(request: Request, pid: str = PathParam(pattern=ID_RE),
+async def vid_segment(request: Request, pid: str = PathParam(pattern=MEDIA_ID_RE),
                       profile: str = PathParam(pattern=r"^eco$"), n: int = PathParam(ge=0, le=100000),
                       s: Session = Depends(require_user)):
-    p = _vid(pid, s)
+    p = await _vid(pid, s)
     d = await _duration(p)
     if n * transcode.SEG >= d:
         raise HTTPException(404)
@@ -3770,7 +3792,7 @@ async def vid_segment(request: Request, pid: str = PathParam(pattern=ID_RE),
 
     def maker(i):
         if media_worker.enabled():
-            return lambda: media_worker.request("segment", lambda: storage.open(p.rel),
+            return lambda: media_worker.request("segment", lambda: _media_open(p),
                                                 ext=p.ext, index=i, duration=d, profile=profile)
         return lambda: transcode.segment(FFMPEG, src, prot, dem, i, d, profile)
     key = lambda i: (pid, int(p.mtime), p.size, profile, i)  # noqa: E731
@@ -3786,29 +3808,29 @@ async def vid_segment(request: Request, pid: str = PathParam(pattern=ID_RE),
 
 
 @app.post("/vid/{pid}/stop", dependencies=[Depends(require_csrf)])
-async def vid_stop(pid: str = PathParam(pattern=ID_RE), s: Session = Depends(require_user)):
+async def vid_stop(pid: str = PathParam(pattern=MEDIA_ID_RE), s: Session = Depends(require_user)):
     """Вышли из видео или живого фото: перекодирование этого файла больше не нужно."""
-    if not visible(s, library.get(pid)):
-        raise HTTPException(404)
+    await _view_media(pid, s)
     return no_store(JSONResponse({"stopped": transcoder.stop(pid)}))
 
 
 @app.get("/vid/{pid}/live.mp4")
-async def vid_live(request: Request, pid: str = PathParam(pattern=ID_RE), q: str = "hq",
+async def vid_live(request: Request, pid: str = PathParam(pattern=MEDIA_ID_RE), q: str = "hq",
                    s: Session = Depends(require_user)):
     """Ролик живого фото: целиком, H.264 + звук — играет в любом браузере.
     Пара секунд видео перекодируется за доли секунды и живёт в RAM-кэше."""
-    p = library.get(pid)
-    if not visible(s, p) or not p.video or not p.live:
+    p = await _view_media(pid, s)
+    if not p.video or not p.live:
         raise HTTPException(404)
     if not TRANSCODE:
-        return await serve_file(request, p, {"cache-control": "private, max-age=3600"})
+        return await serve_file(request, p, {"cache-control": "private, max-age=3600"},
+                                opener=(lambda: _media_open(p)) if pid.startswith("upload:") else None)
     q = q if q in transcode.LIVE_PROFILES else "hq"
     if not await PC.is_up():
         raise HTTPException(503, "pc")
     src, prot = _video_src(p)
     try:
-        make = (lambda: media_worker.request("live", lambda: storage.open(p.rel), ext=p.ext, profile=q)) \
+        make = (lambda: media_worker.request("live", lambda: _media_open(p), ext=p.ext, profile=q)) \
             if media_worker.enabled() else (lambda: transcode.live_clip(FFMPEG, src, prot, video.DEMUXER[p.ext], q))
         data = await transcoder.get((pid, int(p.mtime), p.size, "live-" + q), make)
     except ValueError:

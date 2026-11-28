@@ -361,7 +361,7 @@ function mergePending(base, items) {
   // Если ПК уже перенёс файл и индекс его увидел, временная копия не нужна.
   const key = (folder, name, size, mtime) => JSON.stringify([folder.toLowerCase(), name.toLowerCase(), size, mtime]);
   const indexed = new Set(base.photos.map(p => key(base.folders[p[1]], p[2], p[5], p[4])));
-  const added = [];
+  const added = [], live = {...base.live};
   for (const item of items) {
     if (!item.id || !item.name || !Number.isFinite(item.mtime) || !Number.isFinite(item.size)) continue;
     const folder = item.folder || '', mtime = Math.floor(item.mtime), size = Math.ceil(item.size / 1024);
@@ -380,10 +380,14 @@ function mergePending(base, items) {
       }
     }
     if (Number.isFinite(item.date) && Number.isInteger(item.flags)) { date = item.date; flags = item.flags; }
+    if (item.live) {
+      live['upload:' + item.id] = item.live;
+      if (flags & F_VIDEO) continue;
+    }
     added.push(['upload:' + item.id, ensureFolder(folder), item.name, date, mtime, size, flags]);
   }
   if (!added.length) return base;
-  return { ...base, folders, photos: [...base.photos, ...added].sort((a,b) => b[3] - a[3]) };
+  return { ...base, folders, live, photos: [...base.photos, ...added].sort((a,b) => b[3] - a[3]) };
 }
 
 async function refreshPendingGallery() {
@@ -1618,7 +1622,7 @@ function selUpdate() {
   const ids = selIds(), pending = ids.some(isPendingId);
   if (pending) {
     for (const id of ['sel-hide','sel-show','sel-star','sel-unstar','sel-del']) $(id).disabled = true;
-    if (ids.length > 50) $('sel-download').disabled = true;
+    // ZIP accepts authorised upload IDs as well as archived IDs.
   }
   $('sel-group').disabled = pending || ids.length < 2;
   // «Разгруппировать» — если среди выбранных есть фото из группы
@@ -2120,7 +2124,7 @@ function loadHls() {
 
 async function playVideo(ph, tok, startAt) {
   const v = $('v-video');
-  const canTranscode = !isPendingId(ph[0]) && st.me && st.me.transcode;
+  const canTranscode = st.me && st.me.transcode;
   // Новый ключ: после обновления всем по умолчанию открываем исходный файл,
   // даже если раньше сохранялся выключенный «Оригинал». Явное выключение
   // «без сжатия» запоминаем для следующих видео.
@@ -2170,7 +2174,7 @@ function show(i) {
   if (i < 0 || i >= st.list.length) return;
   V.i = i; const ph = st.list[i]; const tok = ++V.token;
   const pending = isPendingId(ph[0]);
-  const isVideo = !!(ph[6] & F_VIDEO) && (!(ph[6] & F_NOPLAY) || (!pending && st.me && st.me.transcode));
+  const isVideo = !!(ph[6] & F_VIDEO) && (!(ph[6] & F_NOPLAY) || (st.me && st.me.transcode));
   $('v-name').textContent = ph[2];
   starBtn();
   const fromMeta = ph[6] & F_TAKEN, fromName = ph[6] & F_NAME;
@@ -2336,7 +2340,7 @@ function setupLive(ph) {
 }
 // галочка Live: включена по умолчанию, выбор запоминается в браузере
 const liveOn = () => store('pc.live') !== '0';
-const liveUrl = (vid, q) => q === 'orig' ? `/img/o/${encodeURIComponent(vid)}` : `/vid/${encodeURIComponent(vid)}/live.mp4?q=${q}`;
+const liveUrl = (vid, q) => q === 'orig' ? origUrl([vid], false) : `/vid/${encodeURIComponent(vid)}/live.mp4?q=${q}`;
 const startEl = (el) => el.play().catch(() => { el.muted = true; return el.play(); });  // без звука, если браузер не дал
 
 // ролик качества q готов: становится текущим, если он лучше; играет — подменяем на том же кадре
