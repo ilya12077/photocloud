@@ -385,6 +385,36 @@ class DeletionReportRecoveryTests(unittest.TestCase):
                               _show=Mock(), ui=lambda f:f())
         return app, journal, server
 
+    def test_delete_report_is_resigned_for_a_replacement_session(self):
+        import json
+        import threading
+        import time
+        import httpx
+        api = self.module["Api"].__new__(self.module["Api"])
+        api.mu = threading.Lock()
+        api.sid, api.exp, api.ctr, api.skey = "old", time.time() + 300, 0, b"old key"
+
+        def session():
+            api.sid, api.exp, api.ctr, api.skey = "new", time.time() + 300, 0, b"new key"
+
+        key = Mock()
+        key.sign.side_effect = lambda message: message
+        api._session = session
+        bodies = []
+
+        def request(method, path, *, content, headers, timeout):
+            body = json.loads(content)
+            message = self.module["delete_message"](headers["x-pc-sid"], body["ts"], body["items"])
+            self.assertEqual(self.module["b64d"](body["sig"]), message)
+            bodies.append(headers["x-pc-sid"])
+            return httpx.Response(401 if len(bodies) == 1 else 200, json={"count": 1})
+
+        api.c = SimpleNamespace(request=request)
+        app = SimpleNamespace(api=api, key=key)
+        item = dict(path="sample.jpg", size=3, mtime=1700000000, at=1700000001, sha="a"*64)
+        self.assertEqual(self.module["App"]._report(app, [item]), 1)
+        self.assertEqual(bodies, ["old", "new"])
+
     def test_recovery_reports_50_at_a_time(self):
         with tempfile.TemporaryDirectory() as directory:
             app,journal,server = self.setup_recovery(directory,121)

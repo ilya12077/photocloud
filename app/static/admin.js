@@ -560,6 +560,7 @@ async function loadDamaged() {
     const active = ['found', 'nosource', 'restored', 'lost'].includes(d.state);
     st.append(el('div', active ? 'err' : null, (d.unreadable ? 'не читается · ' : '') + d.text));
     if (d.state === 'restored' && d.restored) st.append(el('div', 'dim2 mono', `${r.folder}/${d.restored}`));
+    if (d.state === 'restored' && d.unreadable) st.append(el('div', 'dim2', 'Требуется ручная проверка перед заменой оригинала.'));
     if (d.note) st.append(el('div', 'dim2', d.note));
     if (active && !d.unreadable) ops.append(btn('это не порча', async () => {
       if (!confirm(`Принять текущий «${d.path}» как правильный? Клиенты скачают его, а их копия уйдёт в «Версии».`)) return;

@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.23"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.24"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -468,12 +468,14 @@ class Api:
         self.sid, self.exp, self.ctr = d["sid"], int(d["exp"]), 0
         log.info("сеанс открыт до %s", time.strftime("%H:%M", time.localtime(self.exp)))
 
-    def call(self, method: str, path: str, body: dict | None = None, _again: bool = True):
+    def call(self, method: str, path: str, body: dict | None = None, _again: bool = True, *, sign_body=None):
         with self.mu:
             if not self.sid or time.time() > self.exp - 60:
                 self._session()
             self.ctr += 1
             sid, skey, ctr = self.sid, self.skey, self.ctr
+        if sign_body is not None:
+            body = sign_body(sid)
         data = json.dumps(body, ensure_ascii=False).encode() if body is not None else b""
         ts = int(time.time())
         msg = f"{method}\n{path}\n{hashlib.sha256(data).hexdigest()}\n{ts}\n{ctr}".encode()
@@ -490,7 +492,7 @@ class Api:
         if r.status_code == 401 and _again:          # сеанс истёк или сервер перезапускался — новый сеанс
             with self.mu:
                 self.sid = ""
-            return self.call(method, path, body, False)
+            return self.call(method, path, body, False, sign_body=sign_body)
         return r
 
 
@@ -784,7 +786,7 @@ def import_uploaded(root: Path, item: dict, destination_folder: str = "", progre
 _upload_move_lock = threading.RLock()
 
 
-def upload_journal(cfg, item=None, destination=None, remove=False):
+def upload_journal(cfg, item=None, destination=None, remove=False, clear_destination=False):
     scope = json.dumps([cfg.server, cfg.client_id, cfg.root])
     with closing(sqlite3.connect(app_dir() / "uploads.db")) as con, con:
         con.execute("PRAGMA synchronous=FULL")
@@ -794,6 +796,9 @@ def upload_journal(cfg, item=None, destination=None, remove=False):
         if item is not None:
             if remove:
                 con.execute("DELETE FROM approved WHERE scope=? AND id=?", (scope,item["id"]))
+            elif clear_destination:
+                con.execute("UPDATE approved SET destination=NULL WHERE scope=? AND id=?",
+                            (scope, item["id"]))
             else:
                 con.execute("""INSERT INTO approved VALUES(?,?,?,?)
                     ON CONFLICT(scope,id) DO UPDATE SET item=excluded.item,
@@ -827,14 +832,29 @@ def prepare_upload(cfg, item, destination=None, progress=None, approved=None, ap
         source_stamp = upload_stamp(src)
     except FileNotFoundError:
         src, source_stamp = None, None
+    attempted = destination
+
     def reserve_path(path, reuse):
+        nonlocal attempted
         if api is None:
             raise ServerError("для переноса требуется соединение с сервером")
+        upload_journal(cfg,item,path)
+        attempted = path
         response = api.call("POST","/api/pc/uploads/reserve",
                             {"id":item["id"],"sha":item["sha"],"destination":path,"reuse":reuse})
         if response.status_code != 200 or not response.json().get("ok") or response.json().get("destination") != path:
             raise ServerError(_err(response))
-        upload_journal(cfg,item,path)
+
+    def release_path(path):
+        if api is None or path is None:
+            return
+        response = api.call("POST", "/api/pc/uploads/release",
+                            {"id":item["id"],"sha":item["sha"],"destination":path})
+        if response.status_code != 200 or not response.json().get("ok"):
+            raise ServerError(_err(response))
+        upload_journal(cfg,item,clear_destination=True)
+        if approved is not None:
+            approved[item["id"]] = (item, None)
 
     dst = None
     if destination is not None:
@@ -847,8 +867,12 @@ def prepare_upload(cfg, item, destination=None, progress=None, approved=None, ap
             raise FileNotFoundError("временная копия отсутствует")
         if saved is None:
             upload_journal(cfg,item)
-        destination = import_uploaded(root,item,item["folder"],progress=progress,
-                                      reserve=reserve_path,fixed_destination=destination)
+        try:
+            destination = import_uploaded(root,item,item["folder"],progress=progress,
+                                          reserve=reserve_path,fixed_destination=destination)
+        except OSError:
+            release_path(attempted)
+            raise
         if upload_stamp(restore_path(root,item["staged"],restored=True)) != source_stamp:
             raise ValueError("временная копия изменилась при переносе")
         dst = restore_path(root,destination)
@@ -856,9 +880,15 @@ def prepare_upload(cfg, item, destination=None, progress=None, approved=None, ap
     else:
         # A persisted receipt can bypass the server's SHA check on a replay.
         destination_stamp = upload_stamp(dst)
-        if (destination_stamp[2] != item["size"] or restore_digest(dst) != item["sha"]
-                or upload_stamp(dst) != destination_stamp):
+        matches = destination_stamp[2] == item["size"] and restore_digest(dst) == item["sha"]
+        if upload_stamp(dst) != destination_stamp:
             raise ValueError("файл в галерее изменился; временная копия сохранена")
+        if not matches:
+            try:
+                release_path(destination)
+            except ServerError as exc:
+                raise ValueError(f"Файл в галерее изменился; временная копия сохранена. {exc}") from exc
+            raise ValueError("путь занят другим файлом; при повторе будет выбрано новое имя")
         if src is not None and (source_stamp[2] != item["size"]
                 or restore_digest(src) != item["sha"] or upload_stamp(src) != source_stamp):
             raise ValueError("временная копия изменилась; не удаляем")
@@ -2600,13 +2630,11 @@ class App:
 
     def _report(self, gone: list[dict]) -> int:
         items = [{"path": it["path"], "sha": it.get("sha"), "size": it["size"], "at": it["at"], "mtime": it["mtime"]} for it in gone]
-        ts = int(time.time())
-        with self.api.mu:
-            if not self.api.sid or time.time() > self.api.exp - 60:
-                self.api._session()
-            sid = self.api.sid
-        sig = b64e(self.key.sign(delete_message(sid, ts, items)))      # свежая подпись ключа TPM
-        r = self.api.call("POST", "/api/pc/deleted", {"items": items, "ts": ts, "sig": sig})
+        def sign(sid):
+            ts = int(time.time())
+            sig = b64e(self.key.sign(delete_message(sid, ts, items)))
+            return {"items": items, "ts": ts, "sig": sig}
+        r = self.api.call("POST", "/api/pc/deleted", sign_body=sign)
         if r.status_code != 200:
             raise ServerError(_err(r))
         return int(r.json().get("count", 0))
@@ -2660,7 +2688,10 @@ class App:
             if only_paths is not None:
                 items = [it for it in items if it["path"] in only_paths]
             done, errors = 0, []
+            manual = [it["path"] for it in items if not it.get("sha_bad")]
             for it in items:
+                if not it.get("sha_bad"):
+                    continue
                 try:
                     body = {"path": it["path"], "revision": it["revision"]}
                     fresh = request("POST", "/api/pc/restored/check", body)
@@ -2675,6 +2706,8 @@ class App:
                 self._buttons(True)
                 messagebox.showinfo(APP, f"Подтверждено сервером: {done} из {len(items)}.\n"
                     + ("\n".join(errors[:10]) if errors else "")
+                    + (f"\nТребуют ручной проверки: {len(manual)}. Копии сохранены в Restored.\n"
+                       + "\n".join(manual[:10]) if manual else "")
                     + ("\nПри обрыве связи нажмите кнопку повторно: уже исправленные файлы не перезаписываются." if errors else ""))
             self.ui(show)
         self.bg(go)

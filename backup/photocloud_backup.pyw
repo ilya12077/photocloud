@@ -76,7 +76,7 @@ try:
 except ImportError:
     Image = ImageDraw = None
 
-VERSION = "1.4.12"           # по этой строке клиент сравнивает себя с версией на GitHub
+VERSION = "1.4.13"           # по этой строке клиент сравнивает себя с версией на GitHub
 AUTOSTART_DELAY = 30        # с: пауза перед стартом при автозапуске (--tray)
 DEPS = (("httpx", "httpx>=0.27"), ("pystray", "pystray>=0.19"), ("PIL", "pillow>=10"))
 log = logging.getLogger("pcbackup")
@@ -1806,9 +1806,9 @@ class Engine(threading.Thread):
             if r.headers.get("x-pc-frames") == "1":
                 if int(r.headers.get("x-start", "-1")) != have:
                     raise ValueError("сервер начал не с того места")
-                done = self._frames(r, tmp, have, thr, rel)
+                done = self._frames(r, tmp, have, thr, rel, size)
             else:
-                done = self._plain(r, tmp, have, thr, rel)
+                done = self._plain(r, tmp, have, thr, rel, size)
         if done < size:
             raise PcOff()
 
@@ -1817,7 +1817,7 @@ class Engine(threading.Thread):
             return True                          # потоки загрузок (пул «dl»): соседняя загрузка всё остановила
         return self.halt.is_set() or self.cfg.paused or self.quit
 
-    def _plain(self, r, tmp: Path, have: int, thr, rel: str) -> int:
+    def _plain(self, r, tmp: Path, have: int, thr, rel: str, size: int) -> int:
         if r.status_code == 200:
             have = 0                              # сервер отдал целиком — пишем с начала
         done = have
@@ -1826,6 +1826,8 @@ class Engine(threading.Thread):
                 for chunk in r.iter_bytes(CHUNK if not self.cfg.limit_mbps else 64 * 1024):
                     if self._halted():
                         raise Stop()
+                    if len(chunk) > size - done:
+                        raise ValueError("ответ больше ожидаемого файла")
                     out.write(chunk)
                     done += len(chunk)
                     self._wire(len(chunk), len(chunk))
@@ -1835,7 +1837,7 @@ class Engine(threading.Thread):
                 raise PcOff() from None             # ПК пропал посреди файла
         return done
 
-    def _frames(self, r, tmp: Path, have: int, thr, rel: str) -> int:
+    def _frames(self, r, tmp: Path, have: int, thr, rel: str, size: int) -> int:
         """Кадры [тип][длина][данные]: тип 0 — как есть, 1 — zlib. В файл пишутся только целые
         кадры, поэтому после обрыва файл ровно на границе блока и докачка идёт с этого места."""
         done, buf = have, bytearray()
@@ -1854,7 +1856,16 @@ class Engine(threading.Thread):
                             break
                         payload = bytes(buf[5:5 + n])
                         del buf[:5 + n]
-                        data = zlib.decompress(payload) if kind == 1 else payload
+                        limit = min(1024 * 1024, size - done)
+                        if kind == 1:
+                            decoder = zlib.decompressobj()
+                            data = decoder.decompress(payload, limit + 1)
+                            if not decoder.eof or decoder.unused_data:
+                                raise ValueError("неверный сжатый блок")
+                        else:
+                            data = payload
+                        if not 0 < len(data) <= limit:
+                            raise ValueError("блок больше ожидаемого остатка")
                         out.write(data)
                         done += len(data)
                         self._wire(5 + n, len(data))

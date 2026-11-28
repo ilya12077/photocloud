@@ -6,6 +6,7 @@ import asyncio
 import datetime
 import hashlib
 import logging
+import os
 from pathlib import Path
 import re
 import runpy
@@ -89,6 +90,7 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         self.complete = production_function("app/main.py", "pc_upload_complete", globals_=scope)
         self.discard = production_function("app/main.py", "pc_upload_discard", globals_=scope)
         self.reserve = production_function("app/main.py", "pc_upload_reserve", globals_=scope)
+        self.release = production_function("app/main.py", "pc_upload_release", globals_=scope)
         self.library.before_publish = production_function("app/main.py", "_finish_upload_imports", globals_=scope)
 
     def restart_client(self):
@@ -106,7 +108,8 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
             self.destination.write_bytes(b"x" * len(self.data))
         endpoint = {"/api/pc/uploads/complete": self.complete,
                     "/api/pc/uploads/discard": self.discard,
-                    "/api/pc/uploads/reserve": self.reserve}[path]
+                    "/api/pc/uploads/reserve": self.reserve,
+                    "/api/pc/uploads/release": self.release}[path]
         try:
             result = asyncio.run(endpoint(SimpleNamespace(body=body)))
         except HTTPException as error:
@@ -231,6 +234,35 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         self.restart_client()
         self.client["retry_approved_uploads"](self.cfg, self.api)
         self.assert_recovered()
+
+    def test_collision_after_reservation_releases_path_and_retries(self):
+        link = os.link
+
+        def collide(source, destination):
+            Path(destination).write_bytes(b"unrelated same size".ljust(len(self.data), b"x")[:len(self.data)])
+            link(source, destination)
+
+        with patch.object(os, "link", side_effect=collide):
+            with self.assertRaises(FileExistsError):
+                self.resume()
+        other = self.destination.read_bytes()
+        self.assertNotEqual(other, self.data)
+        self.assertIsNone(self.cat.reservation(self.ident))
+        self.assertIsNone(self.journal()[0][1])
+        self.assertEqual(self.resume(), "Album/photo (2).jpg")
+        self.assertEqual(self.destination.read_bytes(), other)
+        self.assertEqual(self.destination.with_name("photo (2).jpg").read_bytes(), self.data)
+
+    def test_release_rejects_already_copied_unconfirmed_file(self):
+        self.fault = "before_commit"
+        with self.assertRaises(ConnectionError):
+            self.resume()
+        self.fault = None
+        r = self.request("POST", "/api/pc/uploads/release", {
+            "id": self.ident, "sha": self.item["sha"], "destination": "Album/photo.jpg"})
+        self.assertEqual(r.status_code, 409)
+        self.assertIsNotNone(self.cat.reservation(self.ident))
+        self.assertNotIn("Album/photo.jpg", self.scan())
 
     def test_normal_transfer_hashes_only_copy_and_server_read(self):
         globals_ = self.client["resume_upload"].__globals__

@@ -1418,6 +1418,56 @@ async def pc_upload_reserve(request: Request, _: dict = Depends(require_pc)):
     return no_store(JSONResponse({"ok":True,"destination":destination}))
 
 
+@app.post("/api/pc/uploads/release")
+async def pc_upload_release(request: Request, _: dict = Depends(require_pc)):
+    """Release a failed transfer only if no matching gallery copy exists."""
+    body = _pc_json(request)
+    ident, sha, destination = body.get("id"), body.get("sha"), body.get("destination")
+    if (not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{32}", ident)
+            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)
+            or not isinstance(destination, str)):
+        raise HTTPException(400)
+
+    def release():
+        with upload_queue.mu:
+            if pending_catalogue.receipt(ident) is not None:
+                raise ValueError("перенос уже подтверждён")
+            reservation = pending_catalogue.reservation(ident)
+            if reservation is None:
+                return
+            if reservation[:2] != (sha, destination):
+                raise ValueError("регистрация переноса изменилась")
+            item = pending_catalogue.get(ident)
+            if item is None or item["sha"] != sha:
+                raise ValueError("исходная загрузка отсутствует или изменилась")
+            stamp = storage.file_stamp(destination)
+            if stamp is not None and stamp[0] == item["size"]:
+                digest = hashlib.sha256()
+                remaining = item["size"]
+                with storage.open(destination) as source:
+                    while remaining:
+                        block = source.read(min(2 * 1024 * 1024, remaining))
+                        if not block:
+                            raise ValueError("файл изменился при проверке")
+                        remaining -= len(block)
+                        digest.update(block)
+                    if source.read(1):
+                        raise ValueError("файл изменился при проверке")
+                if digest.hexdigest() == sha:
+                    raise ValueError("копия уже создана; завершите перенос")
+            if storage.file_stamp(destination) != stamp:
+                raise ValueError("файл изменился при проверке")
+            db.run("DELETE FROM upload_reservations WHERE id=? AND sha=? AND destination=?",
+                   (ident, sha, destination))
+
+    try:
+        await on_pc(release, timeout=120)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(409, str(exc)) from None
+    archive_scan.note()
+    return no_store(JSONResponse({"ok": True}))
+
+
 @app.post("/api/pc/uploads/discard")
 async def pc_upload_discard(request: Request, _: dict = Depends(require_pc)):
     """Удаление полученных веб-загрузок только агентом ПК, только из Restored."""
@@ -3206,7 +3256,11 @@ def _hash_file(p, stop) -> str | None:
 
 def _hash_read(p, stop) -> str | None:
     h = hashlib.sha256()
+    total = 0
     try:
+        before = storage.file_stamp(p.rel)
+        if before is None or (before[0], int(before[1])) != (p.size, int(p.mtime)):
+            raise ValueError("файл изменился до расчёта хеша")
         with storage.open(p.rel) as f:
             while True:
                 if stop.is_set():
@@ -3214,8 +3268,13 @@ def _hash_read(p, stop) -> str | None:
                 b = f.read(HASH_READ)
                 if not b:
                     break
+                total += len(b)
+                if total > p.size:
+                    raise ValueError("файл вырос при расчёте хеша")
                 h.update(b)
                 library.io.add(len(b))
+        if total != p.size or storage.file_stamp(p.rel) != before:
+            raise ValueError("файл изменился при расчёте хеша")
     except Exception as e:  # noqa: BLE001
         if is_read_error(e):
             good = db.hash_get(p.cache_key())
@@ -4107,10 +4166,14 @@ async def _duration(p) -> float:
             else:
                 transcoder.durations[k] = await asyncio.to_thread(
                     transcode.probe_duration, FFMPEG, src, prot, video.DEMUXER[p.ext])
-        except Exception:  # noqa: BLE001
-            transcoder.durations[k] = None
+        except (ConnectionError, OSError, TimeoutError, video.subprocess.TimeoutExpired):
+            raise HTTPException(503, "длительность видео пока недоступна") from None
+        except ValueError:
+            raise HTTPException(415, "no duration") from None
         if len(transcoder.durations) > 5000:
+            current = transcoder.durations[k]
             transcoder.durations.clear()
+            transcoder.durations[k] = current
     d = transcoder.durations.get(k)
     if not d:
         raise HTTPException(415, "no duration")

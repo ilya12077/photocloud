@@ -146,6 +146,7 @@ class LocalStorage:
                     try:
                         st = e.stat(follow_symlinks=False)
                     except OSError:
+                        self.skipped += 1
                         continue
                     # Windows: скрытые, системные и точки повторной обработки пропускаем
                     if getattr(st, "st_file_attributes", 0) & (
