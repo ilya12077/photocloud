@@ -23,7 +23,7 @@ const AUDIT = {
   login_google_failed: 'Google: ошибка', lockout: 'блокировка IP', logout: 'выход', setup: 'первичная настройка',
   setup_failed: 'неверный токен настройки', user_add: 'добавлен пользователь', user_delete: 'удалён пользователь',
   user_password: 'смена пароля', user_role: 'смена роли', user_google: 'привязка Google', user_folders: 'доступ к папкам', user_wake: 'право включать ПК', group: 'файлы сгруппированы', vthumbs: 'подсчёт эскизов видео', pthumbs: 'подсчёт эскизов фото', pthumbs_clear: 'эскизы фото удалены из базы', ungroup: 'группа разобрана', hide: 'файлы скрыты', unhide: 'файлы возвращены в галерею', delete_mark: 'помечены на удаление', delete_unmark: 'снята пометка на удаление', info_stop: 'остановлен сбор метаданных', session_revoke: 'сессия закрыта',
-  unlock_ip: 'IP разблокирован', settings: 'изменены настройки', wake: 'пробуждение ПК', cache_clear: 'очистка памяти эскизов',
+  unlock_ip: 'IP разблокирован', settings: 'изменены настройки', wake: 'пробуждение ПК', cache_clear: 'очистка RAM сервера',
   backup_token_add: 'создан токен бэкапа', backup_token_revoke: 'отозван токен бэкапа', backup_denied: 'бэкап: неверный токен',
   hash_stop: 'остановлен подсчёт хешей', hash_verify: 'запущена проверка хешей', hash_verify_done: 'проверка хешей завершена',
   hash_mismatch: 'хеш не совпал', damaged_found: 'повреждён файл на сервере', damaged_restored: 'восстановлена копия в Restored',
@@ -158,26 +158,24 @@ async function loadOverview() {
     ['Список файлов обновлён', dt(ix.built_at)],
     ...(o.hashes ? [['Хеши файлов', hashText(o.hashes, o.hashes.unhashed, o.hashes.files)]] : []),
     ['Эскизы фото в базе', (() => {
-      const v = o.pthumbs || {}; ptRunning = v.state === 'running';
-      $('act-pthumbs').textContent = ptRunning ? 'Остановить эскизы фото' : 'Посчитать эскизы фото';
+      const v = o.pthumbs || {}; const running = v.state === 'running';
       const base = `${(v.stored || 0).toLocaleString('ru')} из ${(v.photos || 0).toLocaleString('ru')} (${mb(v.bytes || 0)})`;
-      if (ptRunning) return `${base} · считаются: ${v.done.toLocaleString('ru')} из ${v.total.toLocaleString('ru')}`;
-      return base + ({ stopped: ' · подсчёт остановлен', pc: ' · ПК выключился — продолжится по кнопке' }[v.state] || '')
+      if (running) return `${base} · считаются: ${v.done.toLocaleString('ru')} из ${v.total.toLocaleString('ru')}`;
+      return base + ({ stopped: ' · ожидание автоматического подсчёта', pc: ' · ожидание ПК — продолжится автоматически' }[v.state] || '')
         + (v.failed ? ` · не вышло: ${v.failed}` : '');
     })()],
     // число — ссылка на свои скрытые (/hidden)
     ['Эскизы видео в базе', (() => {
-      const v = o.vthumbs || {}; vtRunning = v.state === 'running';
-      $('act-vthumbs').textContent = vtRunning ? 'Остановить эскизы видео' : 'Посчитать эскизы видео';
+      const v = o.vthumbs || {}; const running = v.state === 'running';
       const base = `${(v.stored || 0).toLocaleString('ru')} из ${(v.videos || 0).toLocaleString('ru')} (${mb(v.bytes || 0)})`;
-      if (vtRunning) return `${base} · считаются: ${v.done.toLocaleString('ru')} из ${v.total.toLocaleString('ru')}`;
-      return base + ({ stopped: ' · подсчёт остановлен', pc: ' · ПК выключился — продолжится по кнопке' }[v.state] || '')
+      if (running) return `${base} · считаются: ${v.done.toLocaleString('ru')} из ${v.total.toLocaleString('ru')}`;
+      return base + ({ stopped: ' · ожидание автоматического подсчёта', pc: ' · ожидание ПК — продолжится автоматически' }[v.state] || '')
         + (v.failed ? ` · не вышло: ${v.failed}` : '');
     })()],
     ['Скрыто (у всех пользователей)', (() => { const a = el('a', null, (o.hidden || 0).toLocaleString('ru')); a.href = '/hidden'; a.title = 'Мои скрытые файлы'; return a; })()],
     ['На удаление', (o.delete_marks || 0).toLocaleString('ru')],
-    ['Эскизы в памяти сервера', `${mb(o.cache.thumb[0])} из ${mb(o.cache.thumb[1])}`],
-    ['Превью в памяти сервера', `${mb(o.cache.preview[0])} из ${mb(o.cache.preview[1])}`],
+    ['Эскизы в RAM', `${mb(o.cache.thumb[0])} из ${mb(o.cache.thumb[1])}`],
+    ['Превью в RAM', `${mb(o.cache.preview[0])} из ${mb(o.cache.preview[1])}`],
     ['Сессий', String(o.sessions)],
     ['Работает', dur(o.uptime)],
   ];
@@ -203,21 +201,7 @@ async function loadOverview() {
 }
 
 $('act-reindex').onclick = () => act(() => api('/api/reindex', {}), 'Сканирование запущено');
-// эскизы видео в базе: идёт подсчёт — кнопка останавливает
-$('act-vthumbs').onclick = () => (vtRunning
-  ? act(() => api('/api/admin/vthumbs/stop', {}), 'Подсчёт остановлен')
-  : act(() => api('/api/admin/vthumbs/start', {}), 'Считаю эскизы видео'));
-let vtRunning = false;
-$('act-cache').onclick = () => act(() => api('/api/admin/cache/clear', {}), 'Память эскизов очищена').then(loadOverview);
-// эскизы фото в базе: идёт подсчёт — кнопка останавливает
-$('act-pthumbs').onclick = () => (ptRunning
-  ? act(() => api('/api/admin/pthumbs/stop', {}), 'Подсчёт остановлен')
-  : act(() => api('/api/admin/pthumbs/start', {}), 'Считаю эскизы фото')).then(loadOverview);
-$('act-pthumbs-clear').onclick = () => {
-  if (!confirm('Удалить все эскизы фото из базы? Они будут делаться заново с ПК при просмотре или по кнопке «Посчитать эскизы фото». Эскизы видео останутся.')) return;
-  act(() => api('/api/admin/pthumbs/clear', {}), 'Эскизы фото удалены').then(loadOverview);
-};
-let ptRunning = false;
+$('act-cache').onclick = () => act(() => api('/api/admin/cache/clear', {}), 'RAM сервера очищена').then(loadOverview);
 
 // ================================================================== пользователи
 
@@ -436,7 +420,7 @@ function hashText(h, unhashed, files) {
   if (h.state === 'running') return `считаются: ${h.done.toLocaleString('ru')} из ${h.total.toLocaleString('ru')} (${gb(h.bytes_done)} из ${gb(h.bytes_total)})${pace(h)}`;
   if (!unhashed) return `есть у всех: ${files.toLocaleString('ru')}`;
   return `без хеша ${unhashed.toLocaleString('ru')} из ${files.toLocaleString('ru')} — `
-    + (h.state === 'stopped' ? 'подсчёт остановлен' : h.state === 'error' ? 'подсчёт прервался из-за ошибок чтения' : 'посчитаются после сканирования');
+    + (h.state === 'stopped' ? 'ожидание автоматического подсчёта' : h.state === 'error' ? 'подсчёт прервался из-за ошибок чтения' : 'посчитаются после сканирования');
 }
 const dday = (ts) => (ts ? new Date(ts * 1000).toLocaleDateString('ru') : '—');
 function verifyText(v) {

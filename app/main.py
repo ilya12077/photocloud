@@ -106,8 +106,8 @@ for _s in list(sessions._s.values()):
 for _t in tokens.all():
     if _t.last_ip:
         limiter.success(_t.last_ip, _t.last_seen)
-thumb_cache = LRUBytes(S.thumb_cache_mb * 1024 * 1024)
-preview_cache = LRUBytes(S.preview_cache_mb * 1024 * 1024)
+thumb_cache = LRUBytes(S.thumb_cache_mb * 1_000_000)
+preview_cache = LRUBytes(S.preview_cache_mb * 1_000_000)
 sched = Scheduler(S.workers)
 # кадры из видео — отдельная очередь: они в 10 раз дольше фото и не должны держать ленту
 sched_video = Scheduler(2)
@@ -897,6 +897,7 @@ async def _pc_watch() -> None:
                     if library.start_build(storage, _index_error):
                         archive_scan.reset()
                         PC.revived = False
+                _auto_thumbs_tick()
             elif PC.wake_at and pc_state(False) == "down" and not PC.wake_notified:
                 PC.wake_notified = True
                 bg(ha.notify("wake_timeout", "Компьютер не проснулся после WoL"))
@@ -2667,7 +2668,7 @@ library.thumbstore = pthumbs               # после сканирования
 library.snapshot = S.data_dir / "index.json.gz"   # последний список — показать после перезапуска без ПК
 
 
-# ---- эскизы фото в базе (240 и 400): при просмотре — сами, «Посчитать эскизы фото» — все заранее
+# ---- эскизы фото в базе: автоматически заполняем недостающие, не удаляем готовые
 
 def _pkind(kind: str) -> str:
     """Вид эскиза фото в базе: формат:размер:качество — сменили настройки, старые не подходят."""
@@ -2702,18 +2703,19 @@ def _pthumbs_run() -> None:
         k = p.cache_key()
         try:
             # файл с ПК читается один раз: 400 — из оригинала (или встроенного эскиза), 240 — из 400
-            t = pthumbs.get(k, kt) if k in have_t else None
+            # Повторно проверяем БД: эскиз мог появиться при просмотре.
+            t = pthumbs.get(k, kt)
             if t is None:
                 t = _produce(p, S.thumb_size, S.thumb_quality, {})
                 pthumbs.put(k, kt, t)
             thumb_cache.put(("t", p.id, p.mtime, p.size), t)
-            if k not in have_s:
+            if pthumbs.get(k, ks) is None:
                 sm = render(t, S.thumb_small_size, S.thumb_quality, S.image_format)
                 pthumbs.put(k, ks, sm)
                 thumb_cache.put(("s", p.id, p.mtime, p.size), sm)
             PT.made += 1
         except (ConnectionError, TimeoutError):
-            PT.state = "pc"                           # ПК выключился — продолжим по кнопке
+            PT.state = "pc"                           # продолжим автоматически
             break
         except Exception:  # noqa: BLE001 — битое фото: не сохраняем, в другой раз попробуем снова
             PT.failed += 1
@@ -2761,7 +2763,7 @@ async def admin_pthumbs_clear(request: Request, s: Session = Depends(require_adm
     return no_store(JSONResponse({"ok": True}))
 
 
-# ---- эскизы видео в базе: «Посчитать эскизы видео» — все, которых ещё нет (по одному, в фоне)
+# ---- эскизы видео в базе: автоматическое фоновое заполнение
 
 class VT:
     state = ""          # "" | running | stopped | done | pc
@@ -2787,6 +2789,9 @@ def _vthumbs_run() -> None:
             VT.state = "stopped"
             break
         try:
+            if db.vthumb_get(p.cache_key(), fmt) is not None or db.vthumb_get(p.cache_key(), "audio") is not None:
+                VT.done += 1
+                continue
             data = _produce(p, box, S.thumb_quality, {})
             db.vthumb_put(p.cache_key(), fmt, data)
             thumb_cache.put(("s", p.id, p.mtime, p.size), data)
@@ -2795,7 +2800,7 @@ def _vthumbs_run() -> None:
             if library.mark_audio(p):
                 VT.audio += 1
         except (ConnectionError, TimeoutError):
-            VT.state = "pc"                           # ПК выключился — продолжим по кнопке
+            VT.state = "pc"                           # продолжим автоматически
             break
         except Exception:  # noqa: BLE001 — битое видео: пропускаем
             VT.failed += 1
@@ -2826,6 +2831,32 @@ async def admin_vthumbs_start(request: Request, s: Session = Depends(require_adm
 async def admin_vthumbs_stop(_: Session = Depends(require_admin)):
     VT.stop.set()
     return no_store(JSONResponse({"ok": True}))
+
+
+# A single background pass of each kind; retry incomplete entries at most
+# every ten minutes, immediately after a new index, or after a connection loss.
+_thumb_pass = {}
+
+
+def _auto_thumbs_tick():
+    if not PC.up or not library.by_id or library.state == "building":
+        return
+    now = time.monotonic()
+    signature = (library.built_at, _pkind("s"), _pkind("t"))
+    for job, target, enabled, name in (
+        (PT, _pthumbs_run, True, "meta-pthumbs"),
+        (VT, _vthumbs_run, bool(FFMPEG), "meta-vthumbs"),
+    ):
+        if not enabled or (job.thread is not None and job.thread.is_alive()):
+            continue
+        last_sig, last_at = _thumb_pass.get(name, (None, float("-inf")))
+        delay = 30 if job.state in ("pc", "") else 600
+        if last_sig == signature and now - last_at < delay:
+            continue
+        job.stop.clear()
+        _thumb_pass[name] = (signature, now)
+        job.thread = threading.Thread(target=target, name=name, daemon=True)
+        job.thread.start()
 
 
 @app.post("/api/admin/info/stop", dependencies=[Depends(require_csrf)])

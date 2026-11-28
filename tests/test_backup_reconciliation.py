@@ -105,7 +105,8 @@ class ReconciliationTests(unittest.TestCase):
         def frame(data):
             payload=zlib.compress(data)
             return b"\x01"+len(payload).to_bytes(4,"big")+payload
-        a,b = b"first"*100,b"second"*100
+        import random
+        a,b = random.Random(17).randbytes(64*1024),b"second"*100
         first,second = frame(a),frame(b)
         starts = []
         def reply(req):
