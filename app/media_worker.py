@@ -82,8 +82,30 @@ def request(op, opener, **args):
                 continue
             if msg.get("ok") is True:
                 data = _recv(sock, MAX_RESULT if op not in ("info", "duration") else 8192)
-                if op in ("info", "duration"):
-                    return json.loads(data)
+                if op == "info":
+                    value = json.loads(data)
+                    if not isinstance(value, dict):
+                        raise ValueError("invalid metadata")
+                    clean = {}
+                    for key in ("width", "height"):
+                        n = value.get(key)
+                        if type(n) is int and 0 < n <= 200000:
+                            clean[key] = n
+                    camera = value.get("camera")
+                    if isinstance(camera, str):
+                        clean["camera"] = camera[:512]
+                    lat, lon = value.get("lat"), value.get("lon")
+                    if (type(lat) in (int, float) and type(lon) in (int, float)
+                            and math.isfinite(lat) and math.isfinite(lon)
+                            and -90 <= lat <= 90 and -180 <= lon <= 180):
+                        clean.update(lat=lat, lon=lon)
+                    return clean
+                if op == "duration":
+                    value = json.loads(data)
+                    if value is not None and (type(value) not in (int, float)
+                            or not math.isfinite(value) or value <= 0):
+                        raise ValueError("invalid duration")
+                    return value
                 if op in ("image", "frame"):
                     if args.get("fmt") == "webp":
                         valid = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
@@ -106,10 +128,13 @@ class RemoteFile:
         self.sock, self.size, self.pos = sock, size, 0
         self.lock = threading.Lock()
 
+    def _at_unlocked(self, pos, count):
+        _json(self.sock, {"read": [pos, count]})
+        return _recv(self.sock, count)
+
     def at(self, pos, count):
         with self.lock:
-            _json(self.sock, {"read": [pos, count]})
-            return _recv(self.sock, count)
+            return self._at_unlocked(pos, count)
 
     def seek(self, pos, whence=0):
         self.pos = (0 if whence == 0 else self.pos if whence == 1 else self.size) + pos
@@ -137,6 +162,8 @@ class RemoteFile:
 @contextlib.contextmanager
 def video_source(source):
     """FFmpeg gets a loopback-only HTTP Range endpoint in the worker namespace."""
+    stopped = threading.Event()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -177,8 +204,11 @@ def video_source(source):
             self.end_headers()
             if body:
                 try:
-                    while start <= end:
-                        data = source.at(start, min(CHUNK, end-start+1))
+                    while start <= end and not stopped.is_set():
+                        with source.lock:
+                            if stopped.is_set():
+                                break
+                            data = source._at_unlocked(start, min(CHUNK, end-start+1))
                         if not data:
                             break
                         self.wfile.write(data)
@@ -192,9 +222,13 @@ def video_source(source):
     try:
         yield f"http://127.0.0.1:{http.server_port}/source"
     finally:
+        stopped.set()
         http.shutdown()
         http.server_close()
         thread.join()
+        # Drain the last Range read before the final IPC result is sent.
+        with source.lock:
+            pass
 
 
 def process(source, msg):
