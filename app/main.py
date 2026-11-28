@@ -1408,7 +1408,7 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
         "INSERT OR IGNORE INTO archive_events(id,at,kind,src,dst,received) VALUES(?,?,?,?,?,?)",
         (secrets.token_hex(16),now,"created","",destination,now))
     archive_scan.note()
-    _notify("upload_imported", f"Импортировано в фотоархив: {clean(destination, 120)}")
+    _notify("upload_imported", f"Перенесено в галерею: {clean(destination, 120)}")
     return no_store(JSONResponse({"ok":True,"destination":destination}))
 
 
@@ -1619,7 +1619,7 @@ async def upload_folders(_: Session = Depends(require_admin)):
         "folders": sorted(f for f in library._folders if f),
         "default_folder": library.latest_photo_folder(),
         "pc_online": online, "ready": ready,
-        "message": ("" if ready else "ПК выключен. Включите компьютер с фотоархивом для загрузки."
+        "message": ("" if ready else "ПК выключен. Включите компьютер с галереей для загрузки."
                     if not online else "На сервере не настроена запись в Restored."),
     }))
 
@@ -1772,7 +1772,7 @@ async def upload_finish(ident: str, request: Request, s: Session = Depends(requi
     _queue_upload_previews([item])
     audit("upload_finished", s.user, ip_of(request), f"{item['name']} -> {item['folder']}")
     bg(ha.notify("upload_received", f"PhotoCloud: файл «{clean(item['name'], 100)}» принят на ПК. "
-                 "Ожидает переноса в фотоархив.", dedupe_s=5))
+                 "Ожидает переноса в галерею.", dedupe_s=5))
     return no_store(JSONResponse({"ok":True,"id":ident,"state":item["state"]}))
 
 

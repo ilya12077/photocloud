@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.13"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.14"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "Photocloud — удаление"
@@ -974,7 +974,7 @@ class App:
         self.b_up_refresh.pack(side="left")
         ttk.Button(actions, text="Выделить все", command=self._up_select_all).pack(side="left", padx=(8, 4))
         ttk.Button(actions, text="Снять выделение", command=self._up_clear_selection).pack(side="left", padx=(0, 8))
-        self.b_up_move = ttk.Button(actions, text="Перенести выбранные в фотоархив", command=self._up_move)
+        self.b_up_move = ttk.Button(actions, text="Перенести выбранные в галерею", command=self._up_move)
         self.b_up_move.pack(side="left")
         self.b_up_delete = ttk.Button(actions, text="Удалить выбранные из загрузок", command=self._up_delete)
         self.b_up_delete.pack(side="left", padx=(10, 0))
@@ -1058,7 +1058,7 @@ class App:
             while finish < len(self.upload_items) and self.upload_items[finish].get("folder", "") == folder:
                 finish += 1
             count = finish - start
-            self.up_headers.append((y, folder or "Корень фотоархива", count))
+            self.up_headers.append((y, folder or "Корень галереи", count))
             y += 32
             for local in range(count):
                 x = GAP + (local % self.up_cols) * (CARD_W + GAP)
@@ -1144,7 +1144,7 @@ class App:
         name = item["name"]
         c.create_text(x + 34, ty + 5, text=name[:23] + "…" if len(name) > 24 else name,
                       anchor="nw", fill=TEXT, font=("Segoe UI", 9), tags=(tag, "up-card"))
-        folder = item.get("folder") or "Корень фотоархива"
+        folder = item.get("folder") or "Корень галереи"
         info = f"{human(item['size'])} · {item.get('user', '')}\n→ {folder}"
         c.create_text(x + 8, ty + 30, text=info, anchor="nw", width=CARD_W - 16,
                       fill=DIM, font=("Segoe UI", 8), tags=(tag, "up-card"))
@@ -1312,7 +1312,7 @@ class App:
             if group_id not in self.up_groups:
                 self.up_groups[group_id] = []
                 self.up_tree.insert("", "end", iid=group_id,
-                                    text=f"📁 {folder or 'Корень фотоархива'}", open=True)
+                                    text=f"📁 {folder or 'Корень галереи'}", open=True)
             self.up_groups[group_id].append(item["id"])
             self.up_tree.insert(group_id, "end", iid=item["id"],
                                 values=(item["name"], human(item["size"]), item["user"]))
@@ -1458,7 +1458,7 @@ class App:
         destinations = {self.upload_by_id[ident].get("folder", "") for ident in ids
                         if ident in self.upload_by_id}
         if not messagebox.askyesno(APP,
-            f"Перенести {len(ids)} файл(ов) в фотоархив?\n"
+            f"Перенести {len(ids)} файл(ов) в галерею?\n"
             f"Папок назначения: {len(destinations)}.\n"
             "Для каждого файла будет использована папка, заданная при загрузке на сайте.\n\n"
             "Существующие файлы не будут заменены."):
@@ -1711,7 +1711,7 @@ class App:
     # ---- запуск: адрес сервера, ключ, привязка
     def start(self) -> None:
         if not self.cfg.server:
-            s = ask_text(self.root, APP, "Адрес фотоархива (как в браузере), например https://photos.example.com:")
+            s = ask_text(self.root, APP, "Адрес галереи (как в браузере), например https://photos.example.com:")
             if not s:
                 self.root.destroy()
                 return

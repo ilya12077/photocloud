@@ -487,7 +487,7 @@ function upRenderSelection() {
 function upSelectFolder(path) {
   const select = $('up-folder');
   if (![...select.options].some(option => option.value === path)) {
-    const option = el('option', null, path || 'Корень фотоархива');
+    const option = el('option', null, path || 'Корень галереи');
     option.value = path; select.append(option);
   }
   select.value = path;
@@ -495,14 +495,14 @@ function upSelectFolder(path) {
 async function upLoadFolders() {
   UP.available = false;
   $('up-submit').disabled = true;
-  $('up-status').textContent = 'Проверяю, включён ли компьютер с фотоархивом…';
+  $('up-status').textContent = 'Проверяю, включён ли компьютер с галереей…';
   try {
     const r = await api('/api/upload/folders');
     if (!r.ok) throw new Error('Не удалось проверить состояние ПК.');
     const data = await r.json();
     const selected = UP.folderEdited ? $('up-folder').value : (data.default_folder || '');
     $('up-folder').replaceChildren(...[...new Set(['', ...(data.folders || []), selected])].map(name => {
-      const item = el('option', null, name || 'Корень фотоархива'); item.value = name; return item;
+      const item = el('option', null, name || 'Корень галереи'); item.value = name; return item;
     }));
     upSelectFolder(selected);
     UP.available = !!data.ready;

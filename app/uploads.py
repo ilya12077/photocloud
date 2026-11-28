@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from .storage import MEDIA_EXT
+from .storage import MEDIA_EXT, _ntstatus, is_missing
 
 UPLOAD_PREFIX = "PhotoCloud-Uploads"
 CHUNK_MAX = 4 * 1024 * 1024
@@ -97,7 +97,7 @@ class UploadQueue:
     def _open_source(self, path):
         if self.writer.local:
             return open(path, "rb")
-        return self.writer._smb.open_file(path, mode="rb", share_access="rw", **self.writer._kw)
+        return self.writer._smb.open_file(path, mode="rb", share_access="rwd", **self.writer._kw)
 
     def _remove(self, path):
         if self.writer.local:
@@ -350,6 +350,21 @@ class UploadQueue:
                 yield chunk
 
     def discard(self, ident: str, sha: str) -> bool:
+        # Windows may temporarily hold an upload open (preview, antivirus).
+        # Revalidate the manifest and target on every attempt; do not hold
+        # the queue lock while waiting, and never retry permission errors.
+        for delay in (0, .25, .5, 1, 2):
+            if delay:
+                time.sleep(delay)
+            try:
+                return self._discard_once(ident, sha)
+            except OSError as exc:
+                if _ntstatus(exc) != 0xC0000043 and getattr(exc, "winerror", None) not in (32, 33):
+                    raise
+                if delay == 2:
+                    raise ValueError("Файл занят другим процессом. Повторите удаление позже.") from exc
+
+    def _discard_once(self, ident: str, sha: str) -> bool:
         """Стереть ТОЛЬКО подтверждённую веб-загрузку из Restored.
 
         Отдельный ID и SHA защищают от устаревшего выбора; имя и путь берём
@@ -393,11 +408,16 @@ class UploadQueue:
                     actual_size = info.st_size
                 if actual_size != item["size"]:
                     raise ValueError("файл изменился; удаление заблокировано")
-            except FileNotFoundError:
+            except OSError as exc:
                 # Не оставить осиротевший манифест, если медиа уже отсутствует.
-                pass
+                if not is_missing(exc):
+                    raise
             else:
-                self._remove(media)          # удаляем только Restored/PhotoCloud-Uploads/{id}/{name}
+                try:
+                    self._remove(media)      # только Restored/PhotoCloud-Uploads/{id}/{name}
+                except OSError as exc:
+                    if not is_missing(exc):
+                        raise
             self._remove(manifest)           # после медиа: при сбое возможен безопасный повтор
             self.received.pop(ident, None)
             self.last_refresh = 0.0

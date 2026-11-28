@@ -117,6 +117,35 @@ class DirectUploadTests(unittest.TestCase):
         self.assertEqual(original.read_bytes(), b"KEEP ORIGINAL")
         self.assertEqual(self.queue.list(), [])
 
+    def test_discard_retries_only_temporary_sharing_violation(self):
+        from unittest.mock import patch
+        ident, item = self.upload("web.jpg", b"uploaded photo")
+        real_remove = self.queue._remove
+        attempted = []
+        def remove(path):
+            if Path(path).name == "web.jpg":
+                attempted.append(path)
+                if len(attempted) < 3:
+                    error = OSError("sharing violation")
+                    error.ntstatus = 0xC0000043
+                    raise error
+            return real_remove(path)
+        with patch.object(self.queue, "_remove", side_effect=remove), patch("app.uploads.time.sleep"):
+            self.assertTrue(self.queue.discard(ident, item["sha"]))
+        self.assertEqual(len(attempted), 3)
+        self.assertIsNone(self.queue.get(ident))
+
+    def test_discard_does_not_retry_access_denied(self):
+        from unittest.mock import patch
+        ident, item = self.upload("web.jpg", b"uploaded photo")
+        error = PermissionError("access denied")
+        error.ntstatus = 0xC0000022
+        with patch.object(self.queue, "_remove", side_effect=error) as remove:
+            with self.assertRaises(PermissionError):
+                self.queue.discard(ident, item["sha"])
+            self.assertEqual(remove.call_count, 1)
+        self.assertIsNotNone(self.queue.get(ident))
+
     def test_discard_refuses_wrong_sha(self):
         ident, item = self.upload("web.jpg", b"uploaded photo")
         with self.assertRaises(ValueError):
