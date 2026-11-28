@@ -364,6 +364,7 @@ function mergePending(base, items) {
   const added = [], live = {...base.live};
   for (const item of items) {
     if (!item.id || !item.name || !Number.isFinite(item.mtime) || !Number.isFinite(item.size)) continue;
+    if (STARRED || (HID ? !item.delete_at : !!item.delete_at)) continue;
     const folder = item.folder || '', mtime = Math.floor(item.mtime), size = Math.ceil(item.size / 1024);
     // A name/size/mtime collision is not proof of identical contents.
     // The server removes the pending entry only after a verified transfer.
@@ -391,7 +392,7 @@ function mergePending(base, items) {
 }
 
 async function refreshPendingGallery() {
-  if (!st.baseLib || st.me?.role !== 'admin' || HID || STARRED || $('main').hidden || !$('viewer').hidden || SEL.on) return;
+  if (!st.baseLib || st.me?.role !== 'admin' || STARRED || $('main').hidden || !$('viewer').hidden || SEL.on) return;
   const seq = ++st.pendingSeq;
   try {
     const r = await api('/api/upload/list', {poll: true, timeout: 15000});
@@ -399,10 +400,12 @@ async function refreshPendingGallery() {
     const data = await r.json();
     if (seq !== st.pendingSeq || !st.baseLib || $('main').hidden || !$('viewer').hidden || SEL.on) return;
     const items = data.items || [];
-    const key = JSON.stringify(items.map(x => [x.id,x.sha,x.folder,x.name,x.size,x.mtime,x.date,x.flags,x.live,x.info_ready]));
+    const key = JSON.stringify(items.map(x => [x.id,x.sha,x.folder,x.name,x.size,x.mtime,x.date,x.flags,x.live,x.info_ready,x.delete_at]));
     if (key === st.pendingKey) return;
     const place = keepPlace();
     st.pendingItems = items; st.pendingKey = key;
+    for (const id of [...MARK.ids]) if (isPendingId(id)) MARK.ids.delete(id);
+    for (const item of items) if (item.delete_at) MARK.ids.add('upload:' + item.id);
     installLibrary(mergePending(st.baseLib, items));
     restorePlace(place);
   } catch (_) {}
@@ -1621,7 +1624,7 @@ function selUpdate() {
   for (const id of ['sel-download', 'sel-hide', 'sel-show', 'sel-star', 'sel-unstar', 'sel-del']) $(id).disabled = !SEL.set.size;
   const ids = selIds(), pending = ids.some(isPendingId);
   if (pending) {
-    for (const id of ['sel-hide','sel-show','sel-star','sel-unstar','sel-del']) $(id).disabled = true;
+    for (const id of ['sel-hide','sel-show','sel-star','sel-unstar']) $(id).disabled = true;
     // ZIP accepts authorised upload IDs as well as archived IDs.
   }
   $('sel-group').disabled = pending || ids.length < 2;
@@ -1758,7 +1761,9 @@ const MARK = { ids: new Set() };
 const TRASH_SVG = $('sel-del').querySelector('svg');
 function markBadge() { const s = el('span', 'dbadge'); s.append(TRASH_SVG.cloneNode(true)); s.title = 'Помечено на удаление'; return s; }
 async function loadMarks() {
-  try { const j = await (await api('/api/marks')).json(); MARK.ids = new Set(j.ids || []); paintMarks(); } catch (_) {}
+  try { const j = await (await api('/api/marks')).json(); MARK.ids = new Set(j.ids || []);
+    for (const item of st.pendingItems) if (item.delete_at) MARK.ids.add('upload:' + item.id);
+    paintMarks(); } catch (_) {}
 }
 function paintMarks() {
   for (const t of $('grid').querySelectorAll('.tile')) {
@@ -1771,13 +1776,21 @@ function paintMarks() {
 async function selMarkDelete(on) {
   const ids = selIds(); if (!ids.length) return;
   const n = ids.length.toLocaleString('ru');
-  if (on && !confirm(`Пометить выбранные файлы (${n}) на окончательное удаление?\n\nОни исчезнут из галереи и скрытых. В корзину Windows файлы отправит клиент ПК после повторной проверки.`)) return;
+  if (on && !confirm(`Пометить выбранные файлы (${n}) на окончательное удаление?\n\nОни исчезнут из основной ленты. Для физического удаления потребуется подтверждение в клиенте ПК.`)) return;
   const btn = on ? $('sel-del') : $('sel-undel'); btn.disabled = true;
   try {
-    const r = await api('/api/marks', { method: 'POST', body: { ids, on } });
-    if (!r.ok) { const j = await r.json().catch(() => ({})); banner(j.error || `Не получилось (${r.status})`, null, null, true); btn.disabled = false; return; }
+    const pending = ids.filter(isPendingId), archived = ids.filter(id => !isPendingId(id));
+    for (const [url, part] of [['/api/upload/marks', pending], ['/api/marks', archived]]) {
+      if (!part.length) continue;
+      const r = await api(url, { method: 'POST', body: { ids: part, on } });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        banner(j.detail || j.error || `Не получилось (${r.status})`, null, null, true);
+        selEnd(); await loadLibrary(); await refreshPendingGallery(); btn.disabled = false; return;
+      }
+    }
     const place = keepPlace(on ? new Set(ids) : null);
-    selEnd(); await loadLibrary();                           // помеченные исчезают из всех галерей
+    selEnd(); await loadLibrary(); await refreshPendingGallery();
     banner(on ? `Помечено на удаление: ${n}` : `Пометка снята: ${n}`);
     restorePlace(place);
     setTimeout(() => { if (/^(Помечено|Пометка)/.test($('banner-text').textContent)) banner(null); }, 3000);

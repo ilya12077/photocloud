@@ -1,5 +1,6 @@
 """Server-side catalogue of confirmed uploads, never part of the backup index."""
 import json
+import time
 
 
 class PendingCatalogue:
@@ -16,6 +17,7 @@ class PendingCatalogue:
                     ident, sha = i["id"], i["sha"]
                     if con.execute("SELECT 1 FROM upload_receipts WHERE id=?", (ident,)).fetchone():
                         continue
+                    con.execute("DELETE FROM upload_delete_marks WHERE id=? AND sha<>?", (ident, sha))
                     con.execute("DELETE FROM upload_previews WHERE id=? AND sha<>?", (ident, sha))
                     con.execute("""INSERT INTO upload_catalogue(id,sha,manifest) VALUES(?,?,?)
                         ON CONFLICT(id) DO UPDATE SET
@@ -35,6 +37,7 @@ class PendingCatalogue:
 
     @staticmethod
     def _drop(con, ident):
+        con.execute("DELETE FROM upload_delete_marks WHERE id=?", (ident,))
         con.execute("DELETE FROM upload_catalogue WHERE id=?", (ident,))
         # An import may still need the old previews until the main index publishes.
         if not con.execute("SELECT 1 FROM upload_imports WHERE id=?", (ident,)).fetchone():
@@ -77,3 +80,30 @@ class PendingCatalogue:
         self.db.run("INSERT OR REPLACE INTO upload_receipts VALUES(?,?,?,?)",
                     (ident,sha,destination,mtime))
         self.drop(ident)
+
+
+    def marks(self):
+        return {ident: {"delete_by": by, "delete_at": at}
+                for ident, by, at in self.db.run(
+                    "SELECT m.id,m.by,m.at FROM upload_delete_marks m "
+                    "JOIN upload_catalogue c ON c.id=m.id AND c.sha=m.sha")}
+
+    def mark(self, ids, user, on):
+        """Only queue deletion of the current upload version, never touch a file."""
+        with self.db.mu:
+            con = self.db.con
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                for ident in ids:
+                    row = con.execute("SELECT sha FROM upload_catalogue WHERE id=?", (ident,)).fetchone()
+                    if not row:
+                        raise ValueError("загрузка отсутствует")
+                    if on:
+                        con.execute("INSERT OR REPLACE INTO upload_delete_marks VALUES(?,?,?,?)",
+                                    (ident,row[0],user,time.time()))
+                    else:
+                        con.execute("DELETE FROM upload_delete_marks WHERE id=?", (ident,))
+                con.execute("COMMIT")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise

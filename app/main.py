@@ -1318,8 +1318,9 @@ async def pc_changes(request: Request, _: dict = Depends(require_pc)):
 async def pc_uploads(_: dict = Depends(require_pc)):
     items = await _refresh_pending_catalogue()
     _queue_upload_previews(items)
+    marks = await run_in_threadpool(pending_catalogue.marks)
     return no_store(JSONResponse({
-        "items": items,
+        "items": [dict(i, **marks.get(i["id"], {})) for i in items],
         "folders": sorted(f for f in library._folders if f),
     }))
 
@@ -1649,7 +1650,31 @@ async def upload_list(_: Session = Depends(require_admin)):
     items = await run_in_threadpool(pending_catalogue.items)
     if await PC.is_up():
         _queue_upload_previews(items)
-    return no_store(JSONResponse({"items": await run_in_threadpool(_decorate_pending, items)}))
+    marks = await run_in_threadpool(pending_catalogue.marks)
+    return no_store(JSONResponse({"items": [
+        dict(i, **marks.get(i["id"], {})) for i in await run_in_threadpool(_decorate_pending, items)]}))
+
+
+@app.post("/api/upload/marks", dependencies=[Depends(require_csrf)])
+async def upload_marks(request: Request, s: Session = Depends(require_admin)):
+    body = await read_json(request, limit=HIDE_MAX * 48 + 100)
+    ids, on = body.get("ids"), body.get("on")
+    if (not isinstance(on, bool) or not isinstance(ids, list)
+            or not 0 < len(ids) <= HIDE_MAX
+            or not all(isinstance(i, str) and re.fullmatch(r"upload:[0-9a-f]{32}", i) for i in ids)):
+        raise HTTPException(400)
+    try:
+        # Expand Live Photo pairs before marking. No filesystem operation here.
+        items = await run_in_threadpool(pending_catalogue.items)
+        pairs = {i["id"]: i["live"] for i in _decorate_pending(items)}
+        target = {i[7:] for i in ids}
+        target.update(pairs[i][7:] for i in list(target) if pairs.get(i, "").startswith("upload:"))
+        await run_in_threadpool(pending_catalogue.mark, sorted(target), s.user, on)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    audit("upload_delete_mark" if on else "upload_delete_unmark", s.user, ip_of(request),
+          f"файлов: {len(target)}")
+    return no_store(JSONResponse({"ok": True, "count": len(target)}))
 
 
 def _upload_size_comparison(folder: str, name: str, size: int, pending=None) -> dict:

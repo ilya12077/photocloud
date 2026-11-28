@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.17"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.18"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -978,6 +978,7 @@ class App:
         self.b_up_move.pack(side="left")
         self.b_up_delete = ttk.Button(actions, text="Удалить выбранные из загрузок", command=self._up_delete)
         self.b_up_delete.pack(side="left", padx=(10, 0))
+        ttk.Button(actions, text="Выделить помеченные", command=self._up_select_marked).pack(side="left", padx=(8, 0))
         self.up_status = ttk.Label(tab, text="Новые загрузки появятся здесь автоматически",
                                    padding=(12, 3, 12, 10))
         self.up_status.pack(fill="x")
@@ -1315,7 +1316,8 @@ class App:
                                     text=f"📁 {folder or 'Корень галереи'}", open=True)
             self.up_groups[group_id].append(item["id"])
             self.up_tree.insert(group_id, "end", iid=item["id"],
-                                values=(item["name"], human(item["size"]), item["user"]))
+                                values=(("На удаление: " if item.get("delete_at") else "") + item["name"],
+                                        human(item["size"]), item["user"]))
         self.up_tree.selection_set([ident for ident in old_selected if ident in present])
         if self._up_active_id not in present:
             self._up_active_id = None
@@ -1324,13 +1326,20 @@ class App:
         self.up_canvas.yview_moveto(scroll_position)
         self._up_render()
         self._up_selection_changed()
-        self.up_status.configure(text=f"Ожидают переноса: {len(items)} файл(ов). "
+        marked = sum(bool(i.get("delete_at")) for i in items)
+        self.up_status.configure(text=f"Загруженные: {len(items)}. Помечено на удаление: {marked}. "
                               "Выберите файлы для переноса в заданные при загрузке папки или для удаления из Restored.")
 
     def _up_select_all(self):
         self.up_tree.selection_set(list(self.upload_by_id))
         if self.upload_items:
             self._up_active_id = self.upload_items[-1]["id"]
+        self._up_selection_changed()
+
+    def _up_select_marked(self):
+        ids = [i["id"] for i in self.upload_items if i.get("delete_at")]
+        self.up_tree.selection_set(ids)
+        self._up_active_id = ids[-1] if ids else None
         self._up_selection_changed()
 
     def _up_clear_selection(self):
@@ -1361,8 +1370,9 @@ class App:
         for i in list(self.up_drawn):
             self.up_canvas.delete(f"up{i}")
             self._up_card(i)
-        for button in (self.b_up_move, self.b_up_delete):
-            button.state(["!disabled"] if picked and not self.busy else ["disabled"])
+        self.b_up_delete.state(["!disabled"] if picked and not self.busy else ["disabled"])
+        self.b_up_move.state(["!disabled"] if picked and not self.busy
+                             and not any(i.get("delete_at") for i in picked) else ["disabled"])
         if not picked:
             self.up_details.configure(text="")
             self.up_preview.configure(image="", text="Выберите файл для предпросмотра")
@@ -1454,6 +1464,9 @@ class App:
         ids = list(self.up_tree.selection())
         if self.busy or not ids:
             messagebox.showinfo(APP, "Выберите файлы для переноса.")
+            return
+        if any(self.upload_by_id[ident].get("delete_at") for ident in ids if ident in self.upload_by_id):
+            messagebox.showinfo(APP, "Снимите пометку на удаление на сайте перед переносом.")
             return
         destinations = {self.upload_by_id[ident].get("folder", "") for ident in ids
                         if ident in self.upload_by_id}

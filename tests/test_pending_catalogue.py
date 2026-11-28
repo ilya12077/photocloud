@@ -44,3 +44,26 @@ class PendingCatalogueTests(unittest.TestCase):
             self.assertFalse(cat.get(i["id"])["info_ready"])
             self.assertEqual(db.run("SELECT data FROM upload_previews"),[])
             db.con.close()
+
+
+    def test_delete_mark_requires_matching_current_catalogue_version(self):
+        with tempfile.TemporaryDirectory() as root:
+            db = DB(Path(root)/"db.sqlite")
+            cat = PendingCatalogue(db)
+            i = {"id":"a"*32,"sha":"b"*64,"state":"ready","created":1}
+            cat.remember([i])
+            cat.mark([i["id"]], "admin", True)
+            self.assertIn(i["id"], cat.marks())
+            self.assertIsNotNone(cat.get(i["id"]))
+            with self.assertRaises(ValueError):
+                cat.mark([i["id"],"c"*32], "admin", False)
+            self.assertIn(i["id"], cat.marks())
+            cat.mark([i["id"]], "admin", False)
+            self.assertEqual(cat.marks(), {})
+            cat.mark([i["id"]], "admin", True)
+            cat.remember([dict(i,sha="d"*64)],complete=True)
+            self.assertEqual(cat.marks(), {})
+            cat.mark([i["id"]], "admin", True)
+            cat.drop(i["id"])
+            self.assertEqual(cat.marks(), {})
+            db.con.close()
