@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.21"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.22"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -2190,18 +2190,56 @@ class App:
         marks = {it["path"]: it for it in items}
         root = Path(self.cfg.root)
         if self.cfg.root and root.is_dir():
+            missing, obsolete, confirmed = [], [], set()
+            def same_mark(item, current):
+                return current is not None and all(
+                    current.get(k) == item.get(k) for k in ("at", "size", "mtime", "sha"))
             for item in self._pending_deletions():
-                current = marks.get(item["path"])
-                if current is None or any(current.get(k) != item.get(k) for k in ("at", "size", "mtime", "sha")):
-                    self._journal([item], remove=True)
+                if not same_mark(item, marks.get(item["path"])):
+                    obsolete.append(item)
                     continue
                 state, _, _ = check_file(root, item)
                 if state == "missing":
-                    if self._report([item]) == 1:
-                        self._journal([item], remove=True)
-                        items.remove(current)
+                    missing.append(item)
                 elif state in ("ok", "changed"):
-                    self._journal([item], remove=True)
+                    obsolete.append(item)
+            if obsolete:
+                self._journal(obsolete, remove=True)
+            uncertain = []
+            for start in range(0, len(missing), 50):
+                batch = missing[start:start + 50]
+                try:
+                    count = self._report(batch)
+                except Exception:
+                    # Lost ACK: the server may have committed this batch.
+                    # Keep all unconfirmed records and avoid more requests
+                    # until the connection recovers.
+                    log.warning("не удалось повторно отправить отчёт об удалении", exc_info=True)
+                    uncertain.extend(batch)
+                    break
+                if count == len(batch):
+                    self._journal(batch, remove=True)
+                    confirmed.update(it["path"] for it in batch)
+                else:
+                    # A count alone cannot identify individual accepted files.
+                    uncertain.extend(batch)
+            if uncertain:
+                try:
+                    fresh = self.api.call("GET", "/api/pc/marks")
+                    if fresh.status_code != 200:
+                        raise ServerError(_err(fresh))
+                    items = fresh.json()["items"]
+                    latest = {it["path"]: it for it in items}
+                    obsolete = [it for it in uncertain
+                                if not same_mark(it, latest.get(it["path"]))]
+                    if obsolete:
+                        self._journal(obsolete, remove=True)
+                    # Use the refreshed list, including any newly created marks.
+                    confirmed.clear()
+                except Exception:
+                    log.warning("не удалось сверить частично подтверждённые удаления", exc_info=True)
+            if confirmed:
+                items = [it for it in items if it["path"] not in confirmed]
         for it in items:
             it["state"], it["file"], it["note"], it["pick"] = "checking", None, "проверяю…", False
         self.ui(lambda: self._show(items))
@@ -2533,6 +2571,8 @@ class App:
                 else:
                     data = {k: it.get(k) for k in ("path", "size", "mtime", "sha", "at")}
                     con.execute("INSERT OR REPLACE INTO pending VALUES(?,?,?)", (scope, it["path"], json.dumps(data)))
+            if items:
+                return []  # write-only callers do not need a full journal scan
             return [json.loads(row[0]) for row in con.execute("SELECT item FROM pending WHERE scope=?", (scope,))]
 
     def _pending_deletions(self):

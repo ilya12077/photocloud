@@ -354,3 +354,84 @@ class UploadedFilesStartupTests(unittest.TestCase):
         self.assertIn("self.up_groups", source)
         self.assertIn("self.up_headers", source)
 
+
+
+class DeletionReportRecoveryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import sys
+        with patch.object(sys, "excepthook"):
+            cls.module = runpy.run_path(str(ROOT / "pc/photocloud_pc.pyw"))
+
+    def setup_recovery(self, directory, n):
+        import httpx
+        items = [dict(path=f"{i}.jpg", size=3, mtime=1700000000,
+                      at=1700000001, sha="a"*64) for i in range(n)]
+        journal = [dict(it) for it in items]
+        server = {it["path"]:dict(it) for it in items}
+        def fetch(method, path):
+            self.assertEqual((method,path),("GET","/api/pc/marks"))
+            return httpx.Response(200,json={"items":list(server.values())})
+        def write(entries, remove=False):
+            self.assertTrue(remove)
+            for entry in entries:
+                journal.remove(entry)
+        app = SimpleNamespace(cfg=SimpleNamespace(root=directory),
+                              api=SimpleNamespace(call=Mock(side_effect=fetch)),
+                              _pending_deletions=lambda:list(journal),
+                              _journal=Mock(side_effect=write),
+                              _show=Mock(), ui=lambda f:f())
+        return app, journal, server
+
+    def test_recovery_reports_50_at_a_time(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app,journal,server = self.setup_recovery(directory,121)
+            def report(batch):
+                for it in batch:
+                    server.pop(it["path"])
+                return len(batch)
+            app._report = Mock(side_effect=report)
+            self.module["App"]._load(app)
+            self.assertEqual([len(c.args[0]) for c in app._report.call_args_list],[50,50,21])
+            self.assertEqual(journal,[])
+            app._show.assert_called_once_with([])
+            self.assertEqual(app.api.call.call_count,1)
+
+    def test_partial_confirmation_clears_only_known_entries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app,journal,server = self.setup_recovery(directory,3)
+            def report(batch):
+                server.pop(batch[0]["path"])
+                server.pop(batch[2]["path"])
+                return 2
+            app._report = Mock(side_effect=report)
+            self.module["App"]._load(app)
+            self.assertEqual([i["path"] for i in journal],["1.jpg"])
+            self.assertEqual([i["path"] for i in app._show.call_args.args[0]],["1.jpg"])
+            self.assertEqual(app.api.call.call_count,2)
+
+    def test_lost_ack_keeps_unconfirmed_and_stops_retries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app,journal,server = self.setup_recovery(directory,121)
+            def report(batch):
+                for it in batch[:5]:
+                    server.pop(it["path"])
+                raise ConnectionError("lost response")
+            app._report = Mock(side_effect=report)
+            self.module["App"]._load(app)
+            self.assertEqual(app._report.call_count,1)
+            self.assertEqual(len(journal),116)
+            self.assertEqual(len(app._show.call_args.args[0]),116)
+
+    def test_connection_stays_down_preserves_entire_journal(self):
+        import httpx
+        with tempfile.TemporaryDirectory() as directory:
+            app,journal,server = self.setup_recovery(directory,60)
+            app.api.call.side_effect = [
+                httpx.Response(200,json={"items":list(server.values())}),
+                ConnectionError("offline")]
+            app._report = Mock(side_effect=ConnectionError("offline"))
+            self.module["App"]._load(app)
+            self.assertEqual(app._report.call_count,1)
+            self.assertEqual(len(journal),60)
+            self.assertEqual(len(app._show.call_args.args[0]),60)
