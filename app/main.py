@@ -2866,15 +2866,15 @@ HEIC_EXT = (".heic", ".heif")
 
 def _info_from_file(p, opener=None) -> dict:
     """Подробности без чтения файла целиком: EXIF и размеры почти всегда в начале
-    (JPEG — до начала данных картинки, обычно до 256 КБ; HEIC — 512 КБ). Только если у HEIC в начале не нашлось ни
-    камеры, ни координат, дочитываем файл — у части программ EXIF лежит в конце."""
+    (JPEG — до начала данных картинки; HEIC — 512 КБ). Если в HEIC не нашли GPS,
+    дочитываем файл в пределах лимита: координаты могут лежать дальше данных о камере."""
     if media_worker.enabled():
         return media_worker.request("info", opener or (lambda: storage.open(p.rel)), ext=p.ext,
                                     limit=S.max_decode_mb * 1024 * 1024)
     with (opener() if opener else storage.open(p.rel)) as f:
         head = f.read(512 * 1024) if p.ext in HEIC_EXT else read_head(f)
         info = geo.exif_info(head)
-        if p.ext in HEIC_EXT and "camera" not in info and "lat" not in info and p.size > len(head):
+        if p.ext in HEIC_EXT and "lat" not in info and p.size > len(head):
             try:
                 info = geo.exif_info(head + read_limited(f, S.max_decode_mb * 1024 * 1024 - len(head)))
             except TooLarge:

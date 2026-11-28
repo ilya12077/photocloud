@@ -164,6 +164,16 @@ class DB:
                 self.con.execute("ALTER TABLE sessions ADD COLUMN remember INTEGER NOT NULL DEFAULT 1")
             self.con.execute("PRAGMA user_version = 4")
 
+        if ver < 5:
+            # A partial HEIF read could cache camera data without valid GPS.
+            self.con.execute("""DELETE FROM info
+                WHERE lower(substr(key, 1, instr(key, char(0)) - 1)) GLOB '*.hei[cf]'
+                  AND data NOT LIKE '%"lat"%'""")
+            self.con.execute("""UPDATE upload_catalogue SET info=NULL
+                WHERE lower(json_extract(manifest, '$.name')) GLOB '*.hei[cf]'
+                  AND info NOT LIKE '%"lat"%'""")
+            self.con.execute("PRAGMA user_version = 5")
+
     def run(self, sql: str, args=()):
         with self.mu:
             return self.con.execute(sql, args).fetchall()

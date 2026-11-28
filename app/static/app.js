@@ -1131,6 +1131,7 @@ function render() {
     const cover = el('div', 'cover');
     if (st.cover[c]) { const im = el('img'); im.loading = 'lazy'; im.decoding = 'async'; im.alt = ''; im.onerror = () => im.remove(); im.src = imgUrl('s', st.cover[c]); cover.append(im); }
     const name = el('div', 'fname', path.slice(path.lastIndexOf('/') + 1));
+    name.append(el('small', null, count(st.totals[c])));
     card.append(cover, name); fwrap.append(card);
   }
 
@@ -2646,7 +2647,7 @@ async function fillInfo() {
   else if (info.hidden_at) extra.append(infoRows([['Скрыто', fmt.format(new Date(info.hidden_at * 1000))]]));
   if (info.delete_by) extra.append(infoRows([['На удаление', `${info.delete_by}, ${fmt.format(new Date(info.delete_at * 1000))}`]]));
   if (info.lat == null) {
-    extra.append(el('h3', null, 'Местоположение'), el('div', 'dim', 'В файле нет координат.'));
+    extra.append(el('h3', null, 'Местоположение'), el('div', 'dim', 'Координаты не найдены.'));
     return;
   }
   const lat = info.lat, lon = info.lon;

@@ -259,7 +259,7 @@ def process(source, msg):
         if op == "info":
             head = source.read(512*1024) if ext in (".heic", ".heif") else images.read_head(source)
             info = geo.exif_info(head)
-            if ext in (".heic", ".heif") and "camera" not in info and "lat" not in info and source.size > len(head):
+            if ext in (".heic", ".heif") and "lat" not in info and source.size > len(head):
                 try:
                     info = geo.exif_info(head + images.read_limited(source, max(0, limit-len(head))))
                 except images.TooLarge:

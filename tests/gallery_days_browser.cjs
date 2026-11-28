@@ -55,9 +55,12 @@ const assert=require('node:assert/strict');
      const rect=name.getBoundingClientRect(),photo=cover.getBoundingClientRect(),style=getComputedStyle(name);
      const ok=style.whiteSpace==='normal'&&style.overflowWrap==='anywhere' &&
        rect.height>parseFloat(style.lineHeight)*2 && photo.bottom<=rect.top+1 &&
-       Math.abs(photo.width-photo.height)<1 && name.scrollWidth<=name.clientWidth+1;
+       photo.width>photo.height && name.scrollWidth<=name.clientWidth+1;
      name.textContent='Google Фото';
-     const compact=cover.getBoundingClientRect().height>2*name.getBoundingClientRect().height;
+     const count=document.createElement('small');count.textContent='27 950 файлов';
+     name.append(count);
+     const compact=cover.getBoundingClientRect().height>name.getBoundingClientRect().height &&
+       count.scrollWidth<=count.clientWidth+1;
      card.remove();
      return {ok:ok&&compact,whiteSpace:style.whiteSpace,wrap:style.overflowWrap,height:rect.height};
    });

@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.25"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.26"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -1196,6 +1196,7 @@ class App:
         self._marked_preview_img = None
         self._uploads_known = None
         self._up_refreshing = False
+        self._marks_refreshing = False
         self.up_thumbs = {}                     # миниатюры загруженных фото по ID
         self.up_no_thumb = set()               # видео/неподдерживаемые файлы
         self.up_asked = set()
@@ -1232,7 +1233,7 @@ class App:
         self.nb.add(main, text="Удаление")
         self.delete_views = ttk.Notebook(main)
         self.delete_views.pack(fill="both", expand=True)
-        gallery_marks = ttk.Frame(self.delete_views)
+        gallery_marks = self.gallery_marks_tab = ttk.Frame(self.delete_views)
         self.delete_views.add(gallery_marks, text="Из галереи")
         self._build_main(gallery_marks)
         self.marked_upload_tab = ttk.Frame(self.delete_views)
@@ -1242,6 +1243,24 @@ class App:
         self.upload_tab = uploads
         self.nb.add(uploads, text="Загруженные")
         self._build_uploads(uploads)
+        self.restored_tab = ttk.Frame(self.nb)
+        self.nb.add(self.restored_tab, text="Восстановленные")
+        restore_actions = ttk.Frame(self.restored_tab, padding=12)
+        restore_actions.pack(fill="x")
+        ttk.Button(restore_actions, text="Обновить список", command=self.load).pack(side="left")
+        ttk.Button(restore_actions, text="Применить восстановленные копии",
+                   command=self.apply_restores).pack(side="left", padx=8)
+        self.restored_status = ttk.Label(self.restored_tab, padding=(12, 0, 12, 8))
+        self.restored_status.pack(fill="x")
+        restored_list = ttk.Frame(self.restored_tab, padding=(12, 0, 12, 12))
+        restored_list.pack(fill="both", expand=True)
+        self.restored_tree = ttk.Treeview(restored_list, columns=("state",))
+        self.restored_tree.heading("#0", text="Файл")
+        self.restored_tree.heading("state", text="Действие")
+        scroll = ttk.Scrollbar(restored_list, command=self.restored_tree.yview)
+        scroll.pack(side="right", fill="y")
+        self.restored_tree.configure(yscrollcommand=scroll.set)
+        self.restored_tree.pack(side="left", fill="both", expand=True)
         self.nb.bind("<<NotebookTabChanged>>", self._on_pc_tab_changed)
         lg = ttk.Frame(self.nb)
         self.nb.add(lg, text="Журнал")
@@ -1256,7 +1275,7 @@ class App:
     def _build_uploads(self, tab) -> None:
         actions = ttk.Frame(tab, padding=12)
         actions.pack(fill="x")
-        self.b_up_refresh = ttk.Button(actions, text="Обновить", command=self.refresh_uploads)
+        self.b_up_refresh = ttk.Button(actions, text="Обновить список", command=self.load)
         self.b_up_refresh.pack(side="left")
         ttk.Button(actions, text="Выделить все", command=self._up_select_all).pack(side="left", padx=(8, 4))
         ttk.Button(actions, text="Снять выделение", command=self._up_clear_selection).pack(side="left", padx=(0, 8))
@@ -1536,7 +1555,7 @@ class App:
         self.thumb_pool.submit(load)
 
     def _on_pc_tab_changed(self, _event=None) -> None:
-        if self.nb.select() in (str(self.upload_tab), str(self.delete_tab)):
+        if self.nb.select() in (str(self.upload_tab), str(self.delete_tab), str(self.restored_tab)):
             self.refresh_uploads()
 
     def _poll_uploads(self) -> None:
@@ -1550,12 +1569,15 @@ class App:
         if self._up_refreshing or not self.api or not self.cfg.client_id:
             return
         self._up_refreshing = True
+        api = self.api
+
         def worker():
             items, folders, error = [], [], ""
+            restored, restore_error = [], ""
             try:
                 if not self.busy:
-                    retry_approved_uploads(self.cfg,self.api)
-                r = self.api.call("GET", "/api/pc/uploads?protocol=2")
+                    retry_approved_uploads(self.cfg, api)
+                r = api.call("GET", "/api/pc/uploads?protocol=2")
                 if r.status_code != 200:
                     raise ServerError(_err(r))
                 d = r.json()
@@ -1563,8 +1585,42 @@ class App:
             except Exception as exc:
                 error = str(exc)
                 log.warning("очередь загрузок: %s", error)
-            self.ui(lambda: self._up_show(items, folders, error))
+            try:
+                r = api.call("GET", "/api/pc/restored")
+                if r.status_code != 200:
+                    raise ServerError(_err(r))
+                restored = r.json()["items"]
+            except Exception as exc:
+                restore_error = str(exc)
+                log.warning("восстановленные копии: %s", restore_error)
+
+            def show():
+                self._up_refreshing = False
+                if self.api is api:
+                    self._up_show(items, folders, error)
+                    self._show_restored(restored, restore_error)
+            self.ui(show)
         threading.Thread(target=worker, name="upload-poll", daemon=True).start()
+
+    def _show_restored(self, items, error):
+        if error:
+            self.restored_status.configure(text="Не удалось обновить список: " + error)
+            return
+        n = len(items)
+        self.nb.tab(self.restored_tab, text=f"Восстановленные ({n})" if n else "Восстановленные")
+        self.restored_status.configure(text=f"Копий в Restored: {n}" if n else "Восстановленных файлов нет")
+        self.restored_tree.delete(*self.restored_tree.get_children())
+        for item in items:
+            state = "Можно применить" if item.get("sha_bad") else "Ручная проверка"
+            self.restored_tree.insert("", "end", text=item["path"], values=(state,))
+
+    def _update_delete_tabs(self):
+        gallery = len(self.items)
+        uploads = len(self.marked_uploads)
+        total = gallery + uploads
+        self.nb.tab(self.delete_tab, text=f"Удаление ({total})" if total else "Удаление")
+        self.delete_views.tab(self.gallery_marks_tab, text=f"Из галереи ({gallery})" if gallery else "Из галереи")
+        self.delete_views.tab(self.marked_upload_tab, text=f"Из загрузок ({uploads})" if uploads else "Из загрузок")
 
     def _up_show(self, items, folders, error: str = "") -> None:
         self._up_refreshing = False
@@ -1636,7 +1692,7 @@ class App:
     def _build_marked_uploads(self, tab):
         actions = ttk.Frame(tab, padding=12)
         actions.pack(fill="x")
-        ttk.Button(actions, text="Обновить список", command=self.refresh_uploads).pack(side="left")
+        ttk.Button(actions, text="Обновить список", command=self.load).pack(side="left")
         ttk.Button(actions, text="Выбрать все",
                    command=lambda: self.marked_tree.selection_set(list(self.marked_uploads))).pack(side="left", padx=8)
         ttk.Button(actions, text="Снять выбор",
@@ -1675,7 +1731,7 @@ class App:
                                             human(item["size"]), item.get("user", "")))
         self.marked_tree.selection_set([ident for ident in selected if ident in self.marked_uploads])
         n = len(items)
-        self.delete_views.tab(self.marked_upload_tab, text=f"Из загрузок ({n})" if n else "Из загрузок")
+        self._update_delete_tabs()
         self.marked_status.configure(text=f"Помечено на удаление: {n}")
         self._marked_selection()
 
@@ -2258,9 +2314,21 @@ class App:
 
     # ---- список
     def load(self) -> None:
+        if self.busy or not self.api or not self.cfg.client_id:
+            return
+        self.refresh_uploads()
+        if self._marks_refreshing:
+            return
+        self._marks_refreshing = True
         self._buttons(False)
-        self.say("Загружаю список помеченных…")
-        self.bg(self._load)
+        self.say("Обновляю списки…")
+
+        def worker():
+            try:
+                self._load()
+            finally:
+                self.ui(lambda: setattr(self, "_marks_refreshing", False))
+        self.bg(worker)
 
     def _load(self) -> None:
         try:
@@ -2336,6 +2404,7 @@ class App:
     def _show(self, items: list[dict]) -> None:
         self.gen += 1
         self.items, self.index = items, {it["path"]: i for i, it in enumerate(items)}
+        self._update_delete_tabs()
         self.asked, self.want = set(), set()
         self.canvas.yview_moveto(0)
         self._layout()
@@ -2348,8 +2417,6 @@ class App:
         if not self._restore_startup_checked:
             self._restore_startup_checked = True
             self.bg(self._check_startup_restores)
-            # Получить загрузки сразу после соединения, а не только через 13 сек.
-            self.root.after(350, self.refresh_uploads)
 
     def _check_startup_restores(self) -> None:
         """После первой загрузки проверяем только объявленные сервером и целые копии."""
@@ -2389,7 +2456,7 @@ class App:
         if messagebox.askyesno(
             APP, f"При запуске обнаружены восстановленные файлы: {n}.\n"
                  "Копии находятся в Restored и проверены по SHA-256.\n\n"
-                 "Посмотрите вкладку «Удаление» → «Восстановление файлов».\n"
+                 "Посмотрите вкладку «Восстановленные».\n"
                  "Применить восстановление сейчас? Перед заменой оригиналы "
                  "будут сохранены отдельно."
         ):
@@ -2682,6 +2749,7 @@ class App:
         """Удалённое — сразу из сетки."""
         g = {it["path"] for it in gone}
         self.items = [it for it in self.items if it["path"] not in g]
+        self._update_delete_tabs()
         self.index = {it["path"]: i for i, it in enumerate(self.items)}
         self._layout()
         self._count()
@@ -2743,6 +2811,7 @@ class App:
             def show():
                 self.busy = False
                 self._buttons(True)
+                self.load()
                 messagebox.showinfo(APP, f"Подтверждено сервером: {done} из {len(items)}.\n"
                     + ("\n".join(errors[:10]) if errors else "")
                     + (f"\nТребуют ручной проверки: {len(manual)}. Копии сохранены в Restored.\n"
