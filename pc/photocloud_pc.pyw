@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.12"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.13"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "Photocloud — удаление"
@@ -972,7 +972,8 @@ class App:
         actions.pack(fill="x")
         self.b_up_refresh = ttk.Button(actions, text="Обновить", command=self.refresh_uploads)
         self.b_up_refresh.pack(side="left")
-        ttk.Button(actions, text="Выделить все", command=self._up_select_all).pack(side="left", padx=8)
+        ttk.Button(actions, text="Выделить все", command=self._up_select_all).pack(side="left", padx=(8, 4))
+        ttk.Button(actions, text="Снять выделение", command=self._up_clear_selection).pack(side="left", padx=(0, 8))
         self.b_up_move = ttk.Button(actions, text="Перенести выбранные в фотоархив", command=self._up_move)
         self.b_up_move.pack(side="left")
         self.b_up_delete = ttk.Button(actions, text="Удалить выбранные из загрузок", command=self._up_delete)
@@ -1330,6 +1331,11 @@ class App:
         self.up_tree.selection_set(list(self.upload_by_id))
         if self.upload_items:
             self._up_active_id = self.upload_items[-1]["id"]
+        self._up_selection_changed()
+
+    def _up_clear_selection(self):
+        self.up_tree.selection_remove(self.up_tree.selection())
+        self._up_active_id = None
         self._up_selection_changed()
 
     def _up_selection_changed(self, _event=None):

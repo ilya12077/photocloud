@@ -159,6 +159,14 @@ class UploadedFilesStartupTests(unittest.TestCase):
                       'self.up_tree.selection_add', 'self.thumb_pool.submit(self._up_thumb'):
             self.assertIn(token, source)
 
+    def test_clear_upload_selection_deselects_all_and_refreshes_preview(self):
+        app = SimpleNamespace(up_tree=Mock(), _up_active_id="a", _up_selection_changed=Mock())
+        app.up_tree.selection.return_value = ("a", "b")
+        self.module["App"]._up_clear_selection(app)
+        app.up_tree.selection_remove.assert_called_once_with(("a", "b"))
+        self.assertIsNone(app._up_active_id)
+        app._up_selection_changed.assert_called_once_with()
+
     def test_startup_upload_notification_is_once_only(self):
         api = self.module["App"]
         mock_root = Mock()
