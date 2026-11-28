@@ -93,6 +93,8 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         self.requests.append((path, dict(body)))
         if self.fault == "before_commit":
             raise ConnectionError("request lost before server")
+        if self.fault == "tamper_before_commit":
+            self.destination.write_bytes(b"x" * len(self.data))
         endpoint = {"/api/pc/uploads/complete": self.complete,
                     "/api/pc/uploads/discard": self.discard}[path]
         try:
@@ -177,3 +179,40 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         self.assertEqual(response.json()["deleted"], [self.ident])
         self.assertFalse(self.source.exists())
         self.assertEqual(self.destination.read_bytes(), self.data)
+
+
+    def test_server_hash_mismatch_preserves_source_and_no_receipt(self):
+        self.fault = "tamper_before_commit"
+        with self.assertRaises(self.client["ServerError"]):
+            self.resume()
+        self.assertIsNone(self.cat.receipt(self.ident))
+        self.assertEqual(self.source.read_bytes(), self.data)
+        self.assertEqual(len(self.journal()), 1)
+        self.assertEqual(self.db.run("SELECT * FROM archive_events"), [])
+        self.restart_server()
+        self.restart_client()
+        self.destination.write_bytes(self.data)
+        self.fault = None
+        self.resume()
+        self.assert_recovered()
+
+    def test_interruption_after_copy_before_recording_destination(self):
+        globals_ = self.client["resume_upload"].__globals__
+        journal = globals_["upload_journal"]
+
+        def interrupted(cfg, item=None, destination=None, remove=False):
+            if destination is not None:
+                raise OSError("journal write interrupted after file copy")
+            return journal(cfg, item, destination, remove)
+
+        with patch.dict(globals_, {"upload_journal": interrupted}):
+            with self.assertRaises(OSError):
+                self.resume()
+        self.assertEqual(self.destination.read_bytes(), self.data)
+        self.assertTrue(self.source.exists())
+        self.assertIsNone(self.journal()[0][1])
+        self.assertIsNone(self.cat.receipt(self.ident))
+        self.restart_server()
+        self.restart_client()
+        self.client["retry_approved_uploads"](self.cfg, self.api)
+        self.assert_recovered()

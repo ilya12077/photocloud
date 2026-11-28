@@ -3,19 +3,24 @@
 Only the clock, SMB boundary and notification/damage services are substituted.
 The index, image decoder, database, hash worker and job queue are production code.
 """
+import asyncio
 import datetime
 import hashlib
 import logging
+import os
+import re
 from pathlib import Path
 import tempfile
 import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
+from fastapi import HTTPException
 from PIL import Image, UnidentifiedImageError
 
+from app.activity import ArchiveScanDebounce
 from app.db import DB, ThumbStore
 from app.images import render, TooLarge
 from app.library import Library
@@ -128,7 +133,7 @@ class MediaPipelineIntegrationTests(unittest.TestCase):
             self.photo("two.jpg")
             self.index()
             self.assertEqual({p.rel for p in self.library.by_id.values()}, {"one.jpg", "two.jpg"})
-            self.assertTrue(self.library.payload)
+            self.assertEqual(self.library.view(None).count, 2)
             self.assertTrue(blocker.is_alive())
         finally:
             release.set()
@@ -203,3 +208,106 @@ class MediaPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(self.library.verify_state, "done")
         self.assertEqual(self.library.verify_bad, 0)
         self.assertGreater(float(self.db.kv_get("media_audit_last")), time.time()-60)
+
+
+    def test_file_event_and_periodic_scan_drive_same_queue(self):
+        self.db.run("CREATE TABLE archive_events(id TEXT PRIMARY KEY,at REAL,kind TEXT,src TEXT,dst TEXT,received REAL)")
+        self.photo("old.jpg")
+        self.index()
+        self.tick()
+        self.drain()
+        gate = ArchiveScanDebounce(20, 180)
+
+        async def thread(fn, *args):
+            return fn(*args)
+
+        event_endpoint = production_function("app/main.py", "pc_changes", globals_=dict(
+            app=SimpleNamespace(post=lambda _: lambda f: f), Depends=lambda _: None,
+            require_pc=None, _pc_json=lambda r: r, time=time, re=re,
+            db=self.db, run_in_threadpool=thread, archive_scan=gate,
+            HTTPException=HTTPException, JSONResponse=dict, no_store=lambda x: x))
+        self.pc.is_up = AsyncMock(side_effect=lambda: self.pc.up)
+        self.pc.wake_at = 0
+        self.pc.revived = False
+
+        def watch_once():
+            sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+            watch = production_function("app/main.py", "_pc_watch", globals_=dict(
+                asyncio=SimpleNamespace(sleep=sleep), PC=self.pc, library=self.library,
+                storage=self.storage, db=self.db, archive_scan=gate,
+                S=SimpleNamespace(index_ttl=600), run_in_threadpool=thread,
+                _refresh_pending_catalogue=AsyncMock(return_value=[]),
+                _queue_upload_previews=Mock(), _index_error=Mock(),
+                _background_index_tick=self.tick, _backup_stale_check=lambda: None,
+                _verify_tick=lambda: None, log=logging.getLogger(__name__)))
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(watch())
+            if self.library._thread:
+                self.library._thread.join(5)
+                self.assertFalse(self.library._thread.is_alive())
+            self.drain()
+
+        generation = self.library.built_at
+        self.photo("event.jpg")
+        event = ["a"*32, time.time(), "created", "event.jpg", ""]
+        asyncio.run(event_endpoint({"events": [event]}))
+        watch_once()
+        self.assertEqual(self.library.built_at, generation, "debounce must defer the scan")
+        gate.note(now=time.monotonic()-21)
+        watch_once()
+        watch_once()  # after index publication, queue its heavy tasks
+        self.assertEqual(self.library.view(None).count, 2)
+        self.assertIsNotNone(self.thumbs.get(self.key("event.jpg"), self.kind("t")))
+
+        generation = self.library.built_at
+        self.photo("periodic.jpg")  # no event; discover using the 10-minute fallback
+        self.library.attempted_at = time.time() - 599
+        watch_once()
+        self.assertEqual(self.library.built_at, generation)
+        self.library.attempted_at = time.time() - 601
+        watch_once()
+        watch_once()
+        self.assertEqual(self.library.view(None).count, 3)
+        self.assertIsNotNone(self.db.hash_get(self.key("periodic.jpg")))
+        self.assertIsNotNone(self.thumbs.get(self.key("periodic.jpg"), self.kind("s")))
+
+    def test_quarterly_verification_reports_corruption_with_unchanged_stamp(self):
+        self.photo("original.jpg")
+        self.index()
+        self.tick()
+        self.drain()
+        path = self.archive / "original.jpg"
+        key = self.key("original.jpg")
+        original = self.db.hash_get(key)
+        stamp = path.stat()
+        path.write_bytes(b"x" * stamp.st_size)
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.library.on_mismatch = Mock()
+        self.db.kv_set("verify_last", time.time() - 90*86400 - 1)
+        self.verify_tick()
+        self.drain()
+        self.assertEqual(self.library.verify_state, "done")
+        self.assertEqual(self.library.verify_bad, 1)
+        self.assertEqual(self.db.hash_get(key), original)
+        photo, old, new = self.library.on_mismatch.call_args.args
+        self.assertEqual(photo.rel, "original.jpg")
+        self.assertEqual(old, original)
+        self.assertEqual(new, hashlib.sha256(path.read_bytes()).hexdigest())
+
+    def test_offline_restart_can_read_last_index_and_cached_thumbnails(self):
+        self.photo("one.jpg")
+        self.index()
+        self.tick()
+        self.drain()
+        self.pc.up = False
+        reopened = DB(self.root / "server.sqlite")
+        self.addCleanup(reopened.con.close)
+        restarted = Library(datetime.timezone.utc, db=reopened)
+        restarted.snapshot = self.library.snapshot
+        self.assertTrue(restarted.load_snapshot())
+        self.assertEqual(restarted.view(None).count, 1)
+        photo = next(iter(restarted.by_id.values()))
+        reopened_thumbs = ThumbStore(self.root / "thumbs.sqlite")
+        self.addCleanup(reopened_thumbs.con.close)
+        self.assertIsNotNone(reopened_thumbs.get(photo.cache_key(), self.kind("s")))
+        self.assertIsNotNone(reopened.info_get(photo.cache_key()))
