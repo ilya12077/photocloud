@@ -86,3 +86,58 @@ class ReconciliationTests(unittest.TestCase):
             engine.db.drop.assert_called_once_with("a")
             engine.db.put.assert_called_once_with("b", 5, int(new.stat().st_mtime), engine._sha(new))
             self.assertEqual(engine.db.journal.call_count, 2)
+
+
+    def test_replicator_resumes_after_http_stream_break_inside_frame(self):
+        import httpx
+        import threading
+        import zlib
+        from unittest.mock import Mock
+        class PcOff(Exception):
+            pass
+        class Stream(httpx.SyncByteStream):
+            def __init__(self, chunks, interrupted=False):
+                self.chunks, self.interrupted = chunks, interrupted
+            def __iter__(self):
+                yield from self.chunks
+                if self.interrupted:
+                    raise httpx.ReadError("network disconnected")
+        def frame(data):
+            payload=zlib.compress(data)
+            return b"\x01"+len(payload).to_bytes(4,"big")+payload
+        a,b = b"first"*100,b"second"*100
+        first,second = frame(a),frame(b)
+        starts = []
+        def reply(req):
+            offset=int(req.url.params["start"])
+            starts.append(offset)
+            headers={"x-pc-frames":"1","x-start":str(offset)}
+            if offset==0:
+                return httpx.Response(200,headers=headers,
+                    stream=Stream([first+second[:7]],interrupted=True))
+            self.assertEqual(offset,len(a))
+            self.assertEqual(req.headers["range"],f"bytes={len(a)}-")
+            return httpx.Response(206,headers=headers,stream=Stream([second]))
+        with tempfile.TemporaryDirectory() as folder, httpx.Client(transport=httpx.MockTransport(reply)) as client:
+            target=Path(folder)/"media.part"
+            api=SimpleNamespace(c=client,base="https://archive.test")
+            from urllib.parse import quote
+            stream=production_function("backup/photocloud_backup.pyw","stream","Api",
+                dict(quote=quote,httpx=httpx,STALL_LIMIT=30))
+            api.stream=lambda rel,have:stream(api,rel,have)
+            frames=production_function("backup/photocloud_backup.pyw","_frames","Engine",
+                dict(lp=str,zlib=zlib,httpx=httpx,PcOff=PcOff))
+            fetch=production_function("backup/photocloud_backup.pyw","_fetch","Engine",
+                dict(PcOff=PcOff))
+            def engine():
+                e=SimpleNamespace(api=api,_thr=Mock(),halt=threading.Event(),
+                    _halted=lambda:False,_wire=Mock(),_progress=Mock())
+                e._frames=lambda *args:frames(e,*args)
+                return e
+            with self.assertRaises(PcOff):
+                fetch(engine(),"Album/photo.jpg",target,0,len(a+b))
+            self.assertEqual(target.read_bytes(),a)
+            # New engine instance, same on-disk partial file, no shared RAM.
+            fetch(engine(),"Album/photo.jpg",target,target.stat().st_size,len(a+b))
+            self.assertEqual(target.read_bytes(),a+b)
+            self.assertEqual(starts,[0,len(a)])

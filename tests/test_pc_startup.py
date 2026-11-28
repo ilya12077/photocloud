@@ -204,6 +204,52 @@ class UploadedFilesStartupTests(unittest.TestCase):
             api._up_show(object_under_test, loaded, [], "")
             mock_root.after.assert_not_called()
 
+    def test_upload_move_retries_after_lost_http_response_without_duplicate(self):
+        import httpx
+        import time
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ident = "a"*32
+            staged = f"PhotoCloud-Uploads/{ident}/photo.jpg"
+            source = root/"Restored"/staged
+            source.parent.mkdir(parents=True)
+            data = b"original photo bytes"
+            source.write_bytes(data)
+            item = dict(id=ident, name="photo.jpg", staged=staged, folder="Album",
+                        sha=hashlib.sha256(data).hexdigest(), size=len(data), mtime=1700000000)
+            cfg = self.module["Config"]()
+            cfg.root, cfg.server, cfg.client_id = directory, "https://archive.test", "agent"
+            api = self.module["Api"](cfg, None)
+            api.c.close()
+            calls = []
+            def reply(req):
+                self.assertEqual(req.url.path, "/api/pc/uploads/complete")
+                self.assertTrue(req.headers["x-pc-mac"])
+                calls.append((json.loads(req.content), req.headers["x-pc-ctr"]))
+                if len(calls) == 1:
+                    raise httpx.ReadError("response lost", request=req)
+                return httpx.Response(200, json={"ok":True,"already":True})
+            api.c = httpx.Client(base_url=cfg.server, transport=httpx.MockTransport(reply))
+            self.addCleanup(api.close)
+            api.sid, api.skey, api.exp = "session", b"key", time.time()+900
+            app = SimpleNamespace(cfg=cfg, api=api, busy=False,
+                up_tree=Mock(), upload_by_id={ident:item}, b_up_move=Mock(),
+                b_up_delete=Mock(), refresh_uploads=Mock(),
+                bg=lambda f:f(), ui=lambda f:f())
+            app.up_tree.selection.return_value = (ident,)
+            cls = self.module["App"]
+            with patch.object(self.module["messagebox"],"askyesno",return_value=True), \
+                 patch.object(self.module["messagebox"],"showinfo"):
+                cls._up_move(app)
+                self.assertTrue(source.exists(), "must not delete source before ACK")
+                self.assertEqual((root/"Album"/"photo.jpg").read_bytes(),data)
+                cls._up_move(app)
+            self.assertFalse(source.exists())
+            self.assertEqual([x.name for x in (root/"Album").iterdir()],["photo.jpg"])
+            self.assertEqual(calls[0][0],calls[1][0])
+            self.assertNotEqual(calls[0][1],calls[1][1])
+            self.assertFalse(app.busy)
+
     def test_delete_requires_confirmation_before_api_call(self):
         cls = self.module["App"]
         item = {"id": "a" * 32, "name": "photo.jpg", "sha": "b" * 64, "size": 100}
