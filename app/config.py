@@ -144,7 +144,7 @@ class Settings:
     ha_wake_data: dict = field(default_factory=dict)
     ha_notify_service: str = ""          # напр. notify.mobile_app_pixel_8
     notify_events: set = field(default_factory=set)
-    public_name: str = "Фотоархив"
+    public_name: str = "Галерея"
 
     # веб / безопасность
     cookie_secure: bool = True

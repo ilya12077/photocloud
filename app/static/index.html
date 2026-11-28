@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#111214" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
-<title>Фотоархив</title>
+<title>Галерея</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23e8a33d'/%3E%3Ccircle cx='16' cy='17' r='6.5' fill='none' stroke='%23111' stroke-width='3'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/app.js" defer></script>
@@ -19,7 +19,7 @@
 
 <section id="login" class="login" hidden>
   <form id="login-form" class="login-card" autocomplete="on">
-    <div class="brand"><span class="logo" aria-hidden="true"></span><span class="brand-name">Фотоархив</span></div>
+    <div class="brand"><span class="logo" aria-hidden="true"></span><span class="brand-name">Галерея</span></div>
     <label>Логин<input id="lu" name="username" autocomplete="username webauthn" autocapitalize="off" spellcheck="false" maxlength="64" required></label>
     <label>Пароль<input id="lp" name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
     <label class="remember"><input id="lr" type="checkbox"> Запомнить вход</label>
@@ -31,7 +31,7 @@
   </form>
   <!-- второй шаг входа: код из приложения -->
   <form id="tfa-form" class="login-card" autocomplete="off" hidden>
-    <div class="brand"><span class="logo" aria-hidden="true"></span><span class="brand-name">Фотоархив</span></div>
+    <div class="brand"><span class="logo" aria-hidden="true"></span><span class="brand-name">Галерея</span></div>
     <p class="hint" id="thint">Введи 6 цифр из приложения-аутентификатора.</p>
     <div id="tsetup" class="tfa-setup" hidden>
       <img id="tqr" class="tfa-qr" alt="QR-код для приложения">
@@ -58,7 +58,7 @@
 <section id="main" hidden>
   <header class="top">
     <div class="row">
-      <a href="#/" class="brand small" title="Все фото"><span class="logo" aria-hidden="true"></span><span class="brand-name" id="title">Фотоархив</span></a>
+      <a href="#/" class="brand small" title="Все файлы"><span class="logo" aria-hidden="true"></span><span class="brand-name" id="title">Галерея</span></a>
       <nav id="crumbs" class="crumbs" aria-label="Путь"></nav>
       <div class="tools">
         <select id="sort" aria-label="Сортировка">
@@ -70,11 +70,11 @@
         <div class="menu-wrap">
           <button id="menu-btn" class="icon" aria-haspopup="true" aria-expanded="false" aria-label="Меню">⋯</button>
           <div id="menu" class="menu" hidden>
-            <label class="mi"><input type="checkbox" id="rec"> Фото из подпапок</label>
-            <button class="mi" id="menu-select" type="button">Выбрать фото</button>
+            <label class="mi"><input type="checkbox" id="rec"> Файлы из подпапок</label>
+            <button class="mi" id="menu-select" type="button">Выбрать файлы</button>
             <a class="mi" id="menu-starred" href="/starred">Избранное</a>
-            <a class="mi" id="menu-hidden" href="/hidden" hidden>Скрытые фото</a>
-            <a class="mi" id="menu-all" href="/" hidden>Все фото</a>
+            <a class="mi" id="menu-hidden" href="/hidden" hidden>Скрытые</a>
+            <a class="mi" id="menu-all" href="/" hidden>Все файлы</a>
             <a class="mi" id="admin-link" href="/admin" hidden>Админка</a>
             <button class="mi" id="logout" type="button">Выйти</button>
           </div>
@@ -88,7 +88,7 @@
       <span class="sel-acts">
       <button id="sel-download" class="icon sel-act" type="button" aria-label="Скачать выбранные" title="Скачать оригиналы: до 50 отдельно, от 51 одним ZIP-архивом"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 17v3h16v-3"/></svg></button>
       <button id="sel-star" class="icon star-btn" type="button" aria-label="Добавить в избранное" title="Добавить в избранное"><svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path class="star-path" d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></svg></button>
-      <button id="sel-group" class="icon" type="button" aria-label="Сгруппировать" title="Сгруппировать: в ленте останется первое фото" hidden><svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M15 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/><rect x="9" y="9" width="12" height="12" rx="2"/></svg></button>
+      <button id="sel-group" class="icon" type="button" aria-label="Сгруппировать" title="Сгруппировать: в ленте останется первый файл" hidden><svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M15 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/><rect x="9" y="9" width="12" height="12" rx="2"/></svg></button>
       <button id="sel-ungroup" class="txt" type="button" title="Разобрать группу" hidden>Разгруппировать</button>
       <button id="sel-unstar" class="icon star-btn on" type="button" aria-label="Убрать из избранного" title="Убрать из избранного" hidden><svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path class="star-path" d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></svg></button>
       <button id="sel-hide" class="icon sel-act" type="button" aria-label="Скрыть выбранные" title="Скрыть выбранные">
@@ -122,7 +122,7 @@
     <label class="v-origchk" id="v-origwrap" hidden title="Включено: исходный видеофайл без перекодирования. Выключено: сжатый совместимый поток HLS"><input type="checkbox" id="v-origchk" checked> без сжатия</label>
     <a id="v-dl" class="icon" title="Скачать оригинал" aria-label="Скачать">⤓</a>
     <button id="v-star" class="icon star-btn" type="button" aria-label="В избранное" title="В избранное"><svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path class="star-path" d="M12 3.2l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 17l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"/></svg></button>
-    <button id="v-infobtn" class="icon" type="button" aria-label="Подробнее" title="Подробнее (или смахни фото вверх)">ⓘ</button>
+    <button id="v-infobtn" class="icon" type="button" aria-label="Подробнее" title="Подробнее (или смахните вверх)">ⓘ</button>
     <button id="v-close" class="icon" type="button" aria-label="Закрыть" title="Закрыть">✕</button>
   </div>
   <div class="v-stage" id="v-stage">
@@ -133,7 +133,7 @@
     </div>
     <video id="v-video" controls playsinline preload="metadata" hidden></video>
     <div id="v-spin" class="spin" hidden></div>
-    <div id="v-note" class="v-note" hidden>Этот формат видео браузер не воспроизводит — скачай кнопкой ⤓</div>
+    <div id="v-note" class="v-note" hidden>Этот формат видео браузер не воспроизводит — скачайте кнопкой ⤓</div>
   </div>
   <button id="v-prev" class="v-nav prev" type="button" aria-label="Предыдущее">‹</button>
   <button id="v-next" class="v-nav next" type="button" aria-label="Следующее">›</button>

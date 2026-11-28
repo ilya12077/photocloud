@@ -154,7 +154,7 @@ class UploadedFilesStartupTests(unittest.TestCase):
 
     def test_client_opens_upload_gallery_with_preview_and_delete_action(self):
         source = (ROOT / "pc/photocloud_pc.pyw").read_text(encoding="utf-8")
-        for token in ('text="Плитки с превью"', 'command=self._up_delete',
+        for token in ('text="Плитки с эскизами"', 'command=self._up_delete',
                       'def _up_card(', 'def _up_thumb(', 'def _up_tile_click(',
                       'self.up_tree.selection_add', 'self.thumb_pool.submit(self._up_thumb'):
             self.assertIn(token, source)

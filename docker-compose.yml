@@ -39,7 +39,7 @@ services:
       YANDEX_CLIENT_ID: ${YANDEX_CLIENT_ID:-}
       YANDEX_CLIENT_SECRET: ${YANDEX_CLIENT_SECRET:-}
       TIMEZONE: ${TIMEZONE:-Europe/Moscow}
-      PUBLIC_NAME: ${PUBLIC_NAME:-Фотоархив}
+      PUBLIC_NAME: ${PUBLIC_NAME:-Галерея}
     volumes:
       - photocloud-data:/data      # пользователи, сессии, кэш дат, журнал
       - photocloud-media-ipc:/run/photocloud-media:ro

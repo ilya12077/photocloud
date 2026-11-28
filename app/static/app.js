@@ -325,9 +325,9 @@ async function enter() {
   $('sel-unstar').hidden = !STARRED || !canCurate;
   $('v-star').hidden = HID || !canCurate;
   if (HID || STARRED) {
-    document.title = (HID ? 'Скрытые фото — ' : 'Избранное — ') + (me.name || 'Фотоархив');
+    document.title = (HID ? 'Скрытые — ' : 'Избранное — ') + (me.name || 'Галерея');
     // название сайта в шапке ведёт на основную страницу
-    const brand = document.querySelector('.top .brand'); brand.href = '/'; brand.title = 'Ко всем фото';
+    const brand = document.querySelector('.top .brand'); brand.href = '/'; brand.title = 'В галерею';
   }
   loadStars();
   if (HID && me.can_delete) loadMarks();
@@ -546,7 +546,7 @@ async function upLoadPending() {
       image.onload = () => { image.style.visibility = 'visible'; fallback.hidden = true; };
       image.onerror = () => {
         image.style.visibility = 'hidden'; fallback.hidden = false;
-        if (attempt >= delays.length) { thumb.title = 'Превью недоступно'; return; }
+        if (attempt >= delays.length) { thumb.title = 'Эскиз недоступен'; return; }
         const delay = delays[attempt++];
         setTimeout(() => {
           if (!row.isConnected || $('up-modal').hidden) return;
@@ -934,7 +934,7 @@ async function poll(delay) {
     // сами не будим: включает только пользователь по кнопке
     // эскизы сетки хранятся на сервере — без ПК не открываются только фото и видео целиком
     banner((s.wake_failed ? 'Не удалось включить компьютер' : 'Компьютер выключен') +
-      (ix.count ? ' — загружаются только превью, полностью фото не загрузятся' : ' — включите его, чтобы смотреть фото'),
+      (ix.count ? ' — доступны только сохранённые эскизы, оригиналы недоступны' : ' — включите его для просмотра файлов'),
       st.me && st.me.can_wake === false ? null : (s.wake_failed ? 'Попробовать ещё раз' : 'Запустить компьютер'), wake, true);
     next = 10000;
   } else if (s.pc === 'waking') {
@@ -1091,7 +1091,7 @@ function render() {
   const lib = st.lib; if (!lib) return;
   const fi = st.folderIdx.get(st.folder) ?? 0;
 
-  const crumbs = [el('a', null, HID ? 'Скрытые фото' : STARRED ? 'Избранное' : 'Все фото')]; crumbs[0].href = '#/';
+  const crumbs = [el('a', null, HID ? 'Скрытые' : STARRED ? 'Избранное' : 'Все файлы')]; crumbs[0].href = '#/';
   if (st.folder) {
     let acc = '';
     for (const part of st.folder.split('/')) {
@@ -1131,7 +1131,7 @@ function render() {
   const videos = list.reduce((n, p) => n + (p[6] & F_VIDEO ? 1 : 0), 0);
   $('summary').textContent = list.length ? count(list.length) + (videos ? `, из них видео: ${videos.toLocaleString('ru')}` : '') + (st.rec && kids.length ? ' — с подпапками' : '') : '';
   $('empty').hidden = list.length > 0 || kids.length > 0;
-  $('empty').textContent = HID ? 'Скрытых фото здесь нет' : STARRED ? 'В избранном пока ничего нет — отметь фото звёздочкой ☆' : 'Здесь пусто';
+  $('empty').textContent = HID ? 'Скрытых файлов нет' : STARRED ? 'В избранном пока ничего нет — добавьте файлы в избранное ☆' : 'Здесь пусто';
 
   relayout(false);
 }
@@ -1707,7 +1707,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && SEL.on &
 async function selApply(hide) {
   const ids = selIds(); if (!ids.length) return;
   const n = ids.length.toLocaleString('ru');
-  if (hide && !confirm(`Скрыть ${n} фото? Они пропадут из галереи только у тебя (у других останутся), файлы на компьютере не трогаются. Вернуть можно в меню ⋯ → «Скрытые фото».`)) return;
+  if (hide && !confirm(`Скрыть выбранные файлы (${n})? Они пропадут из галереи только у вас (у других останутся), файлы на компьютере не трогаются. Вернуть можно в меню ⋯ → «Скрытые».`)) return;
   const btn = hide ? $('sel-hide') : $('sel-show'); btn.disabled = true;
   try {
     const r = await api(hide ? '/api/hide' : '/api/unhide', { method: 'POST', body: { ids } });
@@ -1764,7 +1764,7 @@ function paintMarks() {
 async function selMarkDelete(on) {
   const ids = selIds(); if (!ids.length) return;
   const n = ids.length.toLocaleString('ru');
-  if (on && !confirm(`Пометить ${n} фото на окончательное удаление?\n\nОни исчезнут из галереи и скрытых. В корзину Windows файлы отправит клиент ПК после повторной проверки.`)) return;
+  if (on && !confirm(`Пометить выбранные файлы (${n}) на окончательное удаление?\n\nОни исчезнут из галереи и скрытых. В корзину Windows файлы отправит клиент ПК после повторной проверки.`)) return;
   const btn = on ? $('sel-del') : $('sel-undel'); btn.disabled = true;
   try {
     const r = await api('/api/marks', { method: 'POST', body: { ids, on } });

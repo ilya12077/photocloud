@@ -11,7 +11,7 @@
 3) дальше каждый сеанс открывается подписью ключа, каждый запрос подписан ключом сеанса,
    а отчёт об удалении — ещё и свежей подписью ключа TPM над точным списком файлов.
 
-Перед удалением программа сама проверяет каждый файл на диске: путь внутри папки архива,
+Перед удалением программа сама проверяет каждый файл на диске: путь внутри папки галереи,
 размер, дата изменения и SHA-256 — как в момент пометки. Изменённый после пометки файл не удаляется.
 Удаляет только в корзину; что удалить — выбираешь ты, глядя на превью.
 """
@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.14"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.15"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
 KEY_NAME = "photocloud-pc"
 APP = "Photocloud — удаление"
@@ -517,7 +517,7 @@ def check_file(root: Path, item: dict) -> tuple[str, Path | None, str]:
     try:
         p = root.joinpath(*safe_rel(item["path"]))
         if root.resolve() not in p.resolve(strict=False).parents:
-            return "bad", None, "путь ведёт за пределы папки архива"
+            return "bad", None, "путь ведёт за пределы папки галереи"
     except (ValueError, OSError) as e:
         return "bad", None, str(e)
     try:
@@ -554,7 +554,7 @@ def restore_path(root: Path, rel: str, restored: bool = False) -> Path:
     if not stat.S_ISREG(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400 or st.st_nlink != 1:
         raise ValueError("нужен обычный файл без ссылок")
     if root.resolve() not in p.resolve().parents:
-        raise ValueError("путь вне архива")
+        raise ValueError("путь вне галереи")
     return p
 
 
@@ -721,7 +721,7 @@ def import_uploaded(root: Path, item: dict, destination_folder: str = "") -> str
         if not stat.S_ISDIR(st.st_mode) or getattr(st, "st_file_attributes", 0) & 0x400:
             raise ValueError("папка — ссылка или точка повторного анализа")
     if parent.resolve() != base and base not in parent.resolve().parents:
-        raise ValueError("путь вышел за пределы архива")
+        raise ValueError("путь вышел за пределы галереи")
     if name.endswith((".", " ")) or any(ord(c) < 32 or c in '<>"|?*' for c in name):
         raise ValueError("недопустимое имя файла")
     stem, ext = os.path.splitext(name)
@@ -994,7 +994,7 @@ class App:
         # как на главной вкладке «Удаление». Список оставлен для удобства
         # поиска имён и массового выделения.
         gallery = ttk.Frame(self.up_views)
-        self.up_views.add(gallery, text="Плитки с превью")
+        self.up_views.add(gallery, text="Плитки с эскизами")
         self.up_canvas = tk.Canvas(gallery, highlightthickness=0, background=BG,
                                    yscrollincrement=20)
         upscroll = ttk.Scrollbar(gallery, orient="vertical", command=self.up_canvas.yview)
@@ -1135,7 +1135,7 @@ class App:
             is_video = item["name"].lower().endswith(
                 (".mp4", ".mov", ".m4v", ".3gp", ".webm", ".avi", ".mts", ".m2ts", ".mpg", ".mpeg", ".vob"))
             c.create_text(ix + THUMB // 2, iy + THUMB // 2,
-                          text="Нет превью" if ident in self.up_no_thumb else "Загружаю…",
+                          text="Нет эскиза" if ident in self.up_no_thumb else "Загружаю…",
                           fill=DIM, font=("Segoe UI", 11), tags=(tag, "up-card", "up-img"))
         ty = iy + THUMB + 6
         c.create_text(x + 8, ty, text="☑" if selected else "☐", anchor="nw",
@@ -1410,7 +1410,7 @@ class App:
         if not messagebox.askyesno(
             APP, f"Удалить {len(ids)} загруженных файлов ({human(total)}) из Restored?\n\n"
                  "Файлы будут удалены с ПК окончательно и НЕ попадут в основную галерею.\n"
-                 "Файлы основного архива и восстановленные копии затронуты не будут.\n\n"
+                 "Файлы основной галереи и восстановленные копии затронуты не будут.\n\n"
                  "Отменить это действие после удаления нельзя."
         ):
             return
@@ -1453,7 +1453,7 @@ class App:
     def _up_move(self) -> None:
         ids = list(self.up_tree.selection())
         if self.busy or not ids:
-            messagebox.showinfo(APP, "Выберите фотографии или видео для переноса.")
+            messagebox.showinfo(APP, "Выберите файлы для переноса.")
             return
         destinations = {self.upload_by_id[ident].get("folder", "") for ident in ids
                         if ident in self.upload_by_id}
@@ -1618,7 +1618,7 @@ class App:
         ttk.Label(s, text="Адрес сайта:").grid(row=r, column=0, sticky="w", padx=12, pady=(14, 4))
         ttk.Entry(s, textvariable=self.v_server).grid(row=r, column=1, columnspan=2, sticky="ew", padx=12, pady=(14, 4))
         r += 1
-        ttk.Label(s, text="Папка архива:").grid(row=r, column=0, sticky="w", **pad)
+        ttk.Label(s, text="Папка галереи:").grid(row=r, column=0, sticky="w", **pad)
         ttk.Entry(s, textvariable=self.v_root).grid(row=r, column=1, sticky="ew", padx=(12, 4), pady=4)
         ttk.Button(s, text="Выбрать…", command=self._pick_root).grid(row=r, column=2, padx=(0, 12), pady=4)
         r += 1
@@ -1815,10 +1815,10 @@ class App:
 
     def _ask_root(self, found: str, share: str) -> str:
         if found and Path(found).is_dir():
-            if messagebox.askyesno(APP, f"Папка архива (общая папка «{share}»):\n{found}\n\nВерно?"):
+            if messagebox.askyesno(APP, f"Папка галереи (общая папка «{share}»):\n{found}\n\nВерно?"):
                 return found
-        messagebox.showinfo(APP, f"Укажите папку архива на этом ПК — ту, что открыта по сети как «{share}».")
-        return filedialog.askdirectory(title="Папка архива") or ""
+        messagebox.showinfo(APP, f"Укажите папку галереи на этом ПК — ту, что открыта по сети как «{share}».")
+        return filedialog.askdirectory(title="Папка галереи") or ""
 
     # ---- список
     def load(self) -> None:
@@ -2089,7 +2089,7 @@ class App:
             self._progress(f"Проверяю файлы на диске: {n - wait} из {n}" if wait else None, n - wait, n)
         self.summary.configure(text=f"Помечено: {len(self.items)} · проверены: {ok}" + (f" · проверяю: {wait}" if wait else "")
                                     + f" · выбрано: {len(picked)} ({human(sum(max(0, it['size']) for it in picked))})"
-                                    + "\nЩелчок по карточке — выбрать, двойной щелчок по фото — открыть крупно")
+                                    + "\nЩелчок по карточке — выбрать, двойной щелчок по эскизу — открыть крупно")
         if not wait and self._sorted_checks_gen != self.gen:
             self._sorted_checks_gen = self.gen
             # Стабильная сортировка: не прошедшие проверку в начале.
@@ -2232,7 +2232,7 @@ class App:
         if self.busy:
             return
         if not self.api or not self.cfg.root:
-            messagebox.showerror(APP, "Сначала привяжите клиент и укажите папку архива.")
+            messagebox.showerror(APP, "Сначала привяжите клиент и укажите папку галереи.")
             return
         from urllib.parse import urlsplit
         url = urlsplit(self.cfg.server)
@@ -2272,7 +2272,7 @@ class App:
 
     def restore(self) -> None:
         self._send("/api/pc/restore", "Вернуть {n} файл(ов) в галерею? Снимется пометка «на удаление» и «скрыто» "
-                                      "у всех, кто их скрыл, — фото снова появятся в ленте.")
+                                      "у всех, кто их скрыл, — файлы снова появятся в ленте.")
 
     def _send(self, url: str, question: str) -> None:
         picked = [it["path"] for it in self.items if it["pick"]]
@@ -2294,7 +2294,7 @@ class App:
 
     # ---- настройки
     def _pick_root(self) -> None:
-        d = filedialog.askdirectory(title="Папка архива", initialdir=self.v_root.get() or None)
+        d = filedialog.askdirectory(title="Папка галереи", initialdir=self.v_root.get() or None)
         if d:
             self.v_root.set(str(Path(d)))
 

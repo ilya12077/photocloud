@@ -76,7 +76,7 @@ try:
 except ImportError:
     Image = ImageDraw = None
 
-VERSION = "1.4.9"           # по этой строке клиент сравнивает себя с версией на GitHub
+VERSION = "1.4.10"           # по этой строке клиент сравнивает себя с версией на GitHub
 AUTOSTART_DELAY = 30        # с: пауза перед стартом при автозапуске (--tray)
 DEPS = (("httpx", "httpx>=0.27"), ("pystray", "pystray>=0.19"), ("PIL", "pillow>=10"))
 log = logging.getLogger("pcbackup")
@@ -1524,9 +1524,9 @@ class Engine(threading.Thread):
                 out[p] = (f[1], f[2], f[4])
                 adopted += 1
         if adopted:
-            self._note(f"в Архиве нашлись уже скопированные файлы: {adopted} — взял без скачивания")
+            self._note(f"в папке «Архив» найдены уже скопированные файлы: {adopted} — взял без скачивания")
         if extras:
-            self._note(f"в Архиве лишние файлы (их нет на ПК): {len(extras)} — уберу в «{DELETED}»",
+            self._note(f"в папке «Архив» лишние файлы (их нет на ПК): {len(extras)} — уберу в «{DELETED}»",
                        "warn", extras[0] if len(extras) == 1 else "")
         return out, extras
 
@@ -1920,7 +1920,7 @@ class Engine(threading.Thread):
     def _rebuild_db(self) -> None:
         """Базы нет, а файлы в Архиве есть (перенесли диск, удалили базу) — пересчитываем хеши."""
         top = self.root / ARCHIVE
-        self._set(state="scan", text="Проверяю уже скопированное", detail="Считаю контрольные суммы файлов в Архиве")
+        self._set(state="scan", text="Проверяю уже скопированное", detail="Считаю контрольные суммы файлов в папке «Архив»")
         self._note("база бэкапа пуста — пересчитываю хеши уже скопированных файлов")
         rows, n = [], 0
         done = self.db.files()                     # прерванный паузой пересчёт продолжается, а не начинается заново
@@ -1948,7 +1948,7 @@ class Engine(threading.Thread):
                     self.db.put_many(rows)
                     rows = []
         self.db.put_many(rows)
-        self._note(f"в Архиве найдено {n} файлов")
+        self._note(f"в папке «Архив» найдено {n} файлов")
 
     # ------------------------------------------------------------ отчёт серверу
 

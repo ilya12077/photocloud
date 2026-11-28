@@ -237,7 +237,7 @@ async def lifespan(_app):
         log.warning("Пользователей нет. Создай администратора по ссылке (одноразовая, только в этой консоли):\n"
                     "    %s/admin#setup=%s", base, SETUP_TOKEN)
     if S.storage == "local":
-        log.warning("ТЕСТОВЫЙ РЕЖИМ: фото читаются из локальной папки %s", S.local_root)
+        log.warning("ТЕСТОВЫЙ РЕЖИМ: файлы читаются из локальной папки %s", S.local_root)
     if not S.cookie_secure:
         log.warning("COOKIE_SECURE=false — допустимо только для теста по http://localhost")
     yield
@@ -855,7 +855,7 @@ loop: asyncio.AbstractEventLoop
 
 
 def _index_error(err: str) -> None:
-    loop.call_soon_threadsafe(bg, ha.notify("index_error", f"Ошибка индексации фото: {clean(err)}", dedupe_s=3600))
+    loop.call_soon_threadsafe(bg, ha.notify("index_error", f"Ошибка индексации галереи: {clean(err)}", dedupe_s=3600))
 
 
 
@@ -1237,7 +1237,7 @@ async def pc_pair_finish(request: Request):
         content = await run_in_threadpool(read)
     except (OSError, ValueError) as e:
         log.info("файл привязки не прочитан: %s", e)
-        return no_store(JSONResponse({"error": "сервер не нашёл файл привязки в шаре — проверь папку архива"}, 409))
+        return no_store(JSONResponse({"error": "сервер не нашёл файл привязки в шаре — проверьте папку галереи"}, 409))
     try:
         r = await run_in_threadpool(pcauth.pair_finish, nonce, content, ip)
     except PcError as e:
@@ -1574,7 +1574,7 @@ async def group_photos(request: Request, s: Session = Depends(require_admin)):
     ps, _ = await _targets(request, s, with_live=False)
     ps = [p for p in ps if not (p.video and p.live)]
     if len(ps) < 2:
-        return _bad("в группе нужно хотя бы два фото")
+        return _bad("в группе должно быть не менее двух файлов")
     gid = secrets.token_hex(4)
 
     def go() -> None:
@@ -1595,7 +1595,7 @@ async def ungroup_photos(request: Request, s: Session = Depends(require_admin)):
     g = mine.groups.get(s.user, {})
     gids = sorted({g[p.rel][0] for p in ps if p.rel in g})
     if not gids:
-        return _bad("эти фото не в группе")
+        return _bad("эти файлы не входят в группу")
 
     def go() -> None:
         with mine.mu:
@@ -1717,7 +1717,7 @@ async def upload_start(request: Request, s: Session = Depends(require_admin)):
             raise HTTPException(409, f"Дубль: {decision['name']} уже есть, "
                                 "существующий файл не меньше загружаемого.")
         if decision["status"] == "larger" and data.get("allow_larger") is not True:
-            raise HTTPException(409, f"Файл {decision['name']} больше одноимённого в архиве. "
+            raise HTTPException(409, f"Файл {decision['name']} больше одноимённого файла в галерее. "
                                 "Подтвердите загрузку.")
         item = await run_in_threadpool(upload_queue.start, s.user, decision["name"],
                                        data.get("folder", ""), decision["size"], data.get("mtime", time.time()))
