@@ -76,9 +76,9 @@ try:
 except ImportError:
     Image = ImageDraw = None
 
-VERSION = "1.4.13"           # по этой строке клиент сравнивает себя с версией на GitHub
+VERSION = "1.4.14"           # по этой строке клиент сравнивает себя с версией на GitHub
 AUTOSTART_DELAY = 30        # с: пауза перед стартом при автозапуске (--tray)
-DEPS = (("httpx", "httpx>=0.27"), ("pystray", "pystray>=0.19"), ("PIL", "pillow>=10"))
+DEPS = (("httpx", "httpx==0.29.0"), ("pystray", "pystray==0.19.5"), ("PIL", "pillow==13.0.0"))
 log = logging.getLogger("pcbackup")
 IS_WIN = sys.platform == "win32"
 
@@ -2702,7 +2702,7 @@ class App:
         предлагаем поставить прямо отсюда, тем же интерпретатором."""
         import subprocess
         self.show()
-        cmd = [sys.executable, "-m", "pip", "install", "pystray"]
+        cmd = [sys.executable, "-m", "pip", "install", dict(DEPS)["pystray"]]
         if not messagebox.askyesno(
                 "Бэкап", "Для значка в трее нужна библиотека pystray, а в этом Python её нет:\n"
                          f"{sys.executable}\n\nУстановить сейчас?", parent=self.root):

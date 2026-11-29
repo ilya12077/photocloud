@@ -1,5 +1,5 @@
 # Photocloud — Docker-образ для сервера.
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
     PHOTOCLOUD_DOCKER=1 \
@@ -11,10 +11,10 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY app/requirements.txt ./requirements.txt
+COPY app/requirements.txt app/constraints.txt ./
 # imageio-ffmpeg в контейнере не нужен — есть системный ffmpeg
-RUN grep -v '^imageio-ffmpeg' requirements.txt > /tmp/req.txt \
- && pip install -r /tmp/req.txt && rm /tmp/req.txt
+RUN grep -v '^imageio-ffmpeg' requirements.txt > requirements-docker.txt \
+ && pip install -r requirements-docker.txt && rm requirements-docker.txt
 
 COPY app ./app
 

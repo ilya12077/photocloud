@@ -1,0 +1,24 @@
+# Transitive versions observed in the Linux CI and Docker build.
+# Constraints do not install packages that are not required on a given platform.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+argon2-cffi-bindings==26.2.0
+cbor2==6.3.0
+certifi==2026.11.20
+cffi==2.1.1
+click==8.5.1
+h11==0.16.0
+httpcore==1.0.9
+idna==3.20
+opentelemetry-api==1.45.2
+pyOpenSSL==26.4.0
+pyasn1==0.6.5
+pyasn1-modules==0.4.2
+pycparser==3.12
+pydantic==2.14.4
+pydantic-core==2.50.5
+pyspnego==0.12.4
+starlette==1.10.0
+typing-extensions==4.16.0
+typing-inspection==0.4.5

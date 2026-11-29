@@ -75,8 +75,8 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.26"           # по этой строке программа сравнивает себя с версией на GitHub
-DEPS = (("watchdog", "watchdog>=4"), ("httpx", "httpx>=0.27"), ("PIL", "pillow>=10"), ("cryptography", "cryptography>=42"))
+VERSION = "1.2.27"           # по этой строке программа сравнивает себя с версией на GitHub
+DEPS = (("watchdog", "watchdog==7.1.1"), ("httpx", "httpx==0.29.0"), ("PIL", "pillow==13.0.0"), ("cryptography", "cryptography==50.0.2"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
 IS_WIN = sys.platform == "win32"
