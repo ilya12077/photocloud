@@ -8,6 +8,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+from app import images
+
 from PIL import Image
 from app import media_worker
 
@@ -35,6 +37,26 @@ class IsolatedMediaTests(unittest.TestCase):
                     info = media_worker.request("info", lambda: io.BytesIO(data),
                         ext=".jpg", limit=1024**2)
                     self.assertEqual(info["width"], 320)
+                    # No embedded thumbnail: the already read JPEG prefix must
+                    # be used rather than requesting it a second time over IPC.
+                    class CountingSource(io.BytesIO):
+                        def __init__(self, value):
+                            super().__init__(value)
+                            self.bytes_read = 0
+                            self.seeks = []
+                        def read(self, n=-1):
+                            value = super().read(n)
+                            self.bytes_read += len(value)
+                            return value
+                        def seek(self, pos, whence=0):
+                            self.seeks.append((pos, whence))
+                            return super().seek(pos, whence)
+                    src = CountingSource(data)
+                    thumb = media_worker.request("image", lambda: src, ext=".jpg",
+                        box=80, quality=60, fmt="webp", embedded=True, limit=1024**2)
+                    self.assertEqual(thumb, images.render(data, 80, 60, "webp"))
+                    self.assertEqual(src.bytes_read, len(data))
+                    self.assertEqual(src.seeks.count((0, 0)), 1)
                     self.assertIsNone(media_worker.request("taken", lambda: io.BytesIO(data), ext=".jpg", tz="UTC"))
                     import datetime, struct
                     ts = 1700000000

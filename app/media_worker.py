@@ -159,6 +159,7 @@ def _request(op, opener, **args):
         _json(sock, {"op": op, "size": size, **args})
         deadline = time.monotonic() + 240
         budget = min(8 * 1024**3, size * 4 + 64 * 1024**2)
+        position = 0
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -173,8 +174,10 @@ def _request(op, opener, **args):
                         not 0 <= pos <= size or not 0 <= count <= min(CHUNK, size-pos, budget)):
                     raise ValueError("invalid media range")
                 budget -= count
-                source.seek(pos)
+                if pos != position:
+                    source.seek(pos)
                 data = source.read(count)
+                position = pos + len(data)
                 if len(data) > count:
                     raise ValueError("invalid read size")
                 _send(sock, data)
@@ -397,8 +400,12 @@ def process(source, msg):
             im = images.embedded_jpeg(head, box)
             if im is not None:
                 return images.finish(im, box, quality, fmt, None, time.perf_counter())
-            source.seek(0)
-        data = images.read_limited(source, limit)
+            # Reuse the prefix exactly as the in-process image path does.
+            if len(head) > limit:
+                raise images.TooLarge()
+            data = head + images.read_limited(source, limit - len(head))
+        else:
+            data = images.read_limited(source, limit)
         if msg.get("embedded") and ext in (".heic", ".heif"):
             im = images.embedded_heic(data, box)
             if im is not None:
@@ -468,7 +475,20 @@ class Server(socketserver.ForkingMixIn, socketserver.UnixStreamServer):
     block_on_close = False
 
 
+def preload_decoders():
+    """Import trusted code before fork, never decode an input in the parent.
+
+    Each request still gets a fresh child and its own resource/time limits.
+    The read-only module pages are shared by copy-on-write.
+    """
+    from . import geo, images, meta, transcode, video
+    from PIL import Image, WebPImagePlugin
+    Image.preinit()  # JPEG/PNG/BMP/GIF/PPM plugins; no external input
+    # images already registers the optional HEIF opener at import time.
+
+
 def main():
+    preload_decoders()
     path = os.environ.get("MEDIA_WORKER_SOCKET", SOCKET)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(path)
