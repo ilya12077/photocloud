@@ -53,7 +53,7 @@ jobs:
       - name: Check out the repo
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
       
       - uses: actions/setup-python@v5
         with:
@@ -71,96 +71,15 @@ jobs:
         continue-on-error: true
         timeout-minutes: 4
         run: |
-          if ! git diff --name-only HEAD^ HEAD | grep -Eq '^app/(media_worker|images|geo|video|meta)\.py
-        run: |
-          mkdir -p "$RUNNER_TEMP/photos"
-          export STORAGE=local LOCAL_ROOT="$RUNNER_TEMP/photos" DATA_DIR="$RUNNER_TEMP/photocloud-data" REQUIRE_PROXY=false
-          python -m uvicorn app.main:app --host 127.0.0.1 --port 18099 > "$RUNNER_TEMP/server.log" 2>&1 &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18099/admin -o "$RUNNER_TEMP/admin.html" || { tail -30 "$RUNNER_TEMP/server.log" | sed '/setup=/d'; exit 1; }
-          grep -q 'id="bk-tokens"' "$RUNNER_TEMP/admin.html"
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/api/pc/marks)" = 401
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@f4ef78c080cd8ba55a85445d5b36e214a81df20a
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Read version
-        id: ver
-        run: echo "version=$(tr -d ' \r\n' < app/VERSION)" >> "$GITHUB_OUTPUT"
-
-      - name: Extract metadata (tags, labels) for Docker
-        id: meta
-        uses: docker/metadata-action@9ec57ed1fcdbf14dcef7dfbe97b2010124a938b7
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=ref,event=tag
-            type=raw,value=${{ steps.ver.outputs.version }},enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-            type=raw,value=latest,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-            type=raw,value=beta,enable=${{ github.ref == 'refs/heads/beta' }}
-          labels: |
-            org.opencontainers.image.version=${{ steps.ver.outputs.version }}
-      
-      - name: Build and push Docker image
-        id: build
-        uses: docker/build-push-action@3b5e8027fcad23fda98b2e3ac259d8d67585f671
-        with:
-          context: .
-          file: ./Dockerfile
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            VERSION=${{ steps.ver.outputs.version }}
-
-  mirror_to_dockerhub:
-    # Зеркало отключено; для возобновления публикации убрать условие if.
-    if: ${{ false }}
-    name: Optional mirror to Docker Hub
-    needs: push_to_registry
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    continue-on-error: true
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@f4ef78c080cd8ba55a85445d5b36e214a81df20a
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Log in to Docker Hub
-        uses: docker/login-action@f4ef78c080cd8ba55a85445d5b36e214a81df20a
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
-      - name: Copy the tested image without rebuilding
-        env:
-          SOURCE_IMAGE: ghcr.io/${{ github.repository }}@${{ needs.push_to_registry.outputs.digest }}
-          SOURCE_TAGS: ${{ needs.push_to_registry.outputs.tags }}
-        run: |
-          docker pull "$SOURCE_IMAGE"
-          while IFS= read -r source_tag; do
-            [ -n "$source_tag" ] || continue
-            target="OWNER/REPOSITORY:${source_tag##*:}"
-            docker tag "$SOURCE_IMAGE" "$target"
-            docker push "$target"
-          done <<< "$SOURCE_TAGS"
-      - name: Report mirror failure
-        if: failure()
-        run: echo '::warning::Docker Hub mirror failed. The tested image is already available in GHCR.'
-; then
+          if ! git diff --name-only HEAD^ HEAD | grep -Eq '^app/(media_worker|images|geo|video|meta)\.py$|^\.github/workflows/main\.yml$'; then
             echo "Media decoder unchanged; skipping benchmark"
             exit 0
           fi
-          git worktree add --detach "$RUNNER_TEMP/media-baseline" HEAD^
+          base=HEAD^
+          if [ "$(git show HEAD^:app/VERSION)" = "$(cat app/VERSION)" ]; then
+            base=HEAD~2
+          fi
+          git worktree add --detach "$RUNNER_TEMP/media-baseline" "$base"
           python -m benchmarks.media_worker --baseline "$RUNNER_TEMP/media-baseline" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Start PhotoCloud and check HTTP responses
