@@ -51,7 +51,100 @@ def _json(sock, obj):
     _send(sock, json.dumps(obj, allow_nan=False).encode("utf-8"))
 
 
+def _slot_count():
+    # Same setting on both sides of the socket. Independent of SMB credentials.
+    return max(2, min(32, int(os.environ.get("MEDIA_WORKER_SLOTS", "8"))))
+
+
+class Admission:
+    """Main-process admission before opening a file or connecting to the worker.
+
+    Keep the existing foreground image scheduler and metadata thread count,
+    but prevent independent queues from overwhelming the isolated decoder.
+    FFmpeg's in-process semaphore is per fork, so enforce its global cap here.
+    """
+    def __init__(self, total, workers, meta_threads):
+        self.total = total
+        self.limits = {"image": min(total, workers + 1),
+                       "metadata": min(total, meta_threads + 1),
+                       "video": 2}
+        self.bg_limit = min(meta_threads, 4, max(1, total - 2))
+        self.cv = threading.Condition()
+        self.active = {k: 0 for k in self.limits}
+        self.background = {k: 0 for k in self.limits}
+        self.waiting = {k: 0 for k in self.limits}
+
+    @staticmethod
+    def lane(op):
+        if op in ("frame", "duration", "segment", "live"):
+            return "video"
+        if op in ("taken", "info"):
+            return "metadata"
+        return "image"
+
+    def _fits(self, lane):
+        return sum(self.active.values()) < self.total and self.active[lane] < self.limits[lane]
+
+    def _can_enter(self, lane, background):
+        if not self._fits(lane):
+            return False
+        if not background:
+            return True
+        return (sum(self.background.values()) < self.bg_limit
+                and self.background[lane] < max(1, self.limits[lane] - 1)
+                and not any(self.waiting[k] and self._fits(k) for k in self.waiting))
+
+    @contextlib.contextmanager
+    def slot(self, op, background=False, timeout=240):
+        lane = self.lane(op)
+        end = time.monotonic() + timeout
+        with self.cv:
+            if not background:
+                self.waiting[lane] += 1
+            try:
+                while not self._can_enter(lane, background):
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        raise ConnectionError("media worker queue timeout")
+                    self.cv.wait(left)
+                self.active[lane] += 1
+                if background:
+                    self.background[lane] += 1
+            finally:
+                if not background:
+                    self.waiting[lane] -= 1
+                self.cv.notify_all()
+        try:
+            yield
+        finally:
+            with self.cv:
+                self.active[lane] -= 1
+                if background:
+                    self.background[lane] -= 1
+                self.cv.notify_all()
+
+
+_admission = None
+
+
+def configure(workers, meta_threads):
+    """Call once at main server startup; the standalone decoder never uses it."""
+    global _admission
+    _admission = Admission(_slot_count(), workers, meta_threads)
+
+
 def request(op, opener, **args):
+    """Keep waiting work outside the worker socket and outside SMB."""
+    global _admission
+    if _admission is None:
+        # Standalone tests/tools that do not load the web server configuration.
+        configure(max(2, min(8, (os.cpu_count() or 2) + 1)), 4)
+    background = threading.current_thread().name.startswith(("index", "meta"))
+    with _admission.slot(op, background=background):
+        return _request(op, opener, **args)
+
+
+def _request(op, opener, **args):
     """Server side. No decoding here; read requests are bounded and path-free."""
     from . import video
     from .images import TooLarge
@@ -370,8 +463,8 @@ class Handler(socketserver.BaseRequestHandler):
 class Server(socketserver.ForkingMixIn, socketserver.UnixStreamServer):
     # The parent has no decoder threads. Forked request processes have their
     # own address-space limits and hard wall-clock deadline, and are reaped.
-    max_children = 2
-    request_queue_size = 8
+    max_children = 8
+    request_queue_size = 32
     block_on_close = False
 
 
@@ -380,6 +473,7 @@ def main():
     with contextlib.suppress(FileNotFoundError):
         os.unlink(path)
     with Server(path, Handler) as server:
+        server.max_children = _slot_count()
         os.chmod(path, 0o600)
         server.serve_forever()
 

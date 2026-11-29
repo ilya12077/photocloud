@@ -59,6 +59,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("photocloud")
 
 S = config.load()
+if media_worker.enabled():
+    media_worker.configure(S.workers, S.meta_threads)
 logs.install()
 # служебные библиотеки пишут каждый шаг SMB/HTTP — в журнале нужны только их предупреждения
 for _name in ("smbprotocol", "smbclient", "httpx", "httpcore"):
