@@ -15,6 +15,9 @@ from pathlib import Path
 
 log = logging.getLogger("photocloud.db")
 
+INFO_VERSION = 1  # increase when the details extractor changes
+INFO_EVERY = 90 * 86400
+
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS sessions (
          key TEXT PRIMARY KEY,          -- SHA-256 токена (сам токен не хранится)
@@ -173,6 +176,16 @@ class DB:
                 WHERE lower(json_extract(manifest, '$.name')) GLOB '*.hei[cf]'
                   AND info NOT LIKE '%"lat"%'""")
             self.con.execute("PRAGMA user_version = 5")
+        if ver < 6:
+            cols = {r[1] for r in self.con.execute("PRAGMA table_info(info)")}
+            if "version" not in cols:
+                self.con.execute("ALTER TABLE info ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
+            if "checked" not in cols:
+                self.con.execute("ALTER TABLE info ADD COLUMN checked REAL NOT NULL DEFAULT 0")
+            # Old pending video details were deliberately empty. Preserve capture dates.
+            self.con.execute("UPDATE upload_catalogue SET info=NULL")
+            self.con.execute("UPDATE upload_import_details SET info=NULL")
+            self.con.execute("PRAGMA user_version = 6")
 
     def run(self, sql: str, args=()):
         with self.mu:
@@ -222,14 +235,20 @@ class DB:
         return r[0][0] if r else None
 
     def info_put(self, key: str, data: str) -> None:
-        self.run("INSERT OR REPLACE INTO info(key, data) VALUES(?, ?)", (key, data))
+        self.info_put_many([(key, data)])
 
     def info_keys(self) -> set[str]:
         return {k for (k,) in self.run("SELECT key FROM info")}
 
+    def info_current_keys(self) -> set[str]:
+        return {k for (k,) in self.run("SELECT key FROM info WHERE version=? AND checked>?",
+                                       (INFO_VERSION, time.time() - INFO_EVERY))}
+
     def info_put_many(self, items: list[tuple[str, str]]) -> None:
         if items:
-            self.many("INSERT OR REPLACE INTO info(key, data) VALUES(?, ?)", items)
+            now = time.time()
+            self.many("INSERT OR REPLACE INTO info(key, data, version, checked) VALUES(?, ?, ?, ?)",
+                      [(key, data, INFO_VERSION, now) for key, data in items])
 
     def info_prune(self, keep: set[str]) -> int:
         gone = [(k,) for k in self.info_keys() if k not in keep]

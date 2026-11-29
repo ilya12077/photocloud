@@ -577,7 +577,7 @@ class Library:
         self._info_stop.set()
 
     def _collect_info(self, storage, photos: list[Photo]) -> None:
-        """Камера, размеры и координаты всех фото, которых ещё нет в базе — чтобы панель
+        """Камера, размеры и координаты фото и видео без актуальных метаданных — чтобы панель
         «Подробнее» открывалась сразу. Фоновые потоки («meta…») уступают эскизам и просмотру."""
         db, reader = self.cache.db, self.info_reader
         if reader is None or db is None:
@@ -599,11 +599,11 @@ class Library:
                         gone = self.thumbstore.prune(keep)
                         if gone:
                             log.info("эскизы фото: убрано %d об отсутствующих и изменённых файлах", gone)
-            have = db.info_keys()
+            have = db.info_current_keys()
         except Exception as e:  # noqa: BLE001
             log.warning("подробности: база недоступна (%s)", e)
             return
-        todo = [p for p in photos if not p.video and p.cache_key() not in have]
+        todo = [p for p in photos if p.cache_key() not in have]
         if not todo:
             self.info_state = "done"
             return

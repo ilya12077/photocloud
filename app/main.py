@@ -2283,7 +2283,7 @@ _pending_info_tasks = {}
 
 def _read_pending_details(ident, p):
     taken = meta.read_taken(lambda: _pending_open(ident), p.ext, p.size, S.tz) or 0
-    info = {} if p.video else _info_from_file(p, opener=lambda: _pending_open(ident))
+    info = _info_from_file(p, opener=lambda: _pending_open(ident))
     return taken, info
 
 
@@ -2858,7 +2858,6 @@ async def serve_file(request: Request, p, extra: dict, opener=None) -> Response:
 # ---------------------------------------------------------------- «Подробнее»: камера, размеры, место
 
 geocoder = geo.Geocoder(db)
-_info_cache: dict = {}
 
 
 HEIC_EXT = (".heic", ".heif")
@@ -2872,6 +2871,8 @@ def _info_from_file(p, opener=None) -> dict:
         return media_worker.request("info", opener or (lambda: storage.open(p.rel)), ext=p.ext,
                                     limit=S.max_decode_mb * 1024 * 1024)
     with (opener() if opener else storage.open(p.rel)) as f:
+        if p.ext in video.DEMUXER:
+            return media_worker.local_video_info(f, p.ext)
         head = f.read(512 * 1024) if p.ext in HEIC_EXT else read_head(f)
         info = geo.exif_info(head)
         if p.ext in HEIC_EXT and "lat" not in info and p.size > len(head):
@@ -3139,24 +3140,18 @@ async def _photo_info(pid: str, s: Session) -> dict:
     if not visible(s, p):
         raise HTTPException(404)
     key = p.cache_key()                     # путь+размер+mtime: файл изменился — прочитаем заново
-    info = _info_cache.get(key)
-    if info is None:
-        saved = await run_in_threadpool(db.info_get, key)       # прочитанное раньше — из базы
-        if saved is not None:
-            info = json.loads(saved)
-        elif p.video:
-            info = {}
-        else:
-            if not await PC.is_up():
-                raise HTTPException(503, "pc")
-            try:
-                info = await on_pc(_info_from_file, p, timeout=30)
-            except Exception:  # noqa: BLE001
-                raise HTTPException(503, "pc") from None
-            await run_in_threadpool(db.info_put, key, json.dumps(info))
-        if len(_info_cache) > 5000:
-            _info_cache.clear()
-        _info_cache[key] = info
+    saved = await run_in_threadpool(db.info_get, key)
+    if saved is not None:
+        return json.loads(saved)
+    if not await PC.is_up():
+        if p.video:
+            return {}   # no cached details yet; do not cache an offline result
+        raise HTTPException(503, "pc")
+    try:
+        info = await on_pc(_info_from_file, p, timeout=30)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(503, "pc") from None
+    await run_in_threadpool(db.info_put, key, json.dumps(info))
     return info
 
 

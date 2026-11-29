@@ -2637,6 +2637,8 @@ async function fillInfo() {
   body.replaceChildren(el('h3', null, 'Подробнее'),
     infoRows([['Дата', `${when} (${src})`], ['Файл', ph[2]], ['Папка', folder], ['Размер', sizeStr(ph[5])],
     ]), extra);
+  // Metadata may have been refreshed by the server since the last opening.
+  infoCache.delete(ph[0]);
   const info = await getInfo(ph);
   if (seq !== INFO.seq || !INFO.open) return;
   extra.replaceChildren();

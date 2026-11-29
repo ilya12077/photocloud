@@ -5,6 +5,8 @@ HLS-плейлист), мог бы заставить ffmpeg прочитать 
 from __future__ import annotations
 
 import logging
+import json
+import re
 import os
 import time
 import shutil
@@ -17,6 +19,68 @@ log = logging.getLogger("photocloud.video")
 DEMUXER = {".mp4": "mov", ".mov": "mov", ".m4v": "mov", ".3gp": "mov", ".webm": "matroska",
            ".mts": "mpegts", ".m2ts": "mpegts", ".avi": "avi",
            ".mpg": "mpeg", ".mpeg": "mpeg", ".vob": "mpeg"}         # MPEG-PS: DVD, старые камеры и ТВ-тюнеры
+
+
+
+# QuickTime/MP4 location tags contain signed decimal degrees in ISO 6709.
+_LOCATION_RE = re.compile(r"([+-]\d{1,2}(?:\.\d+)?)([+-]\d{1,3}(?:\.\d+)?)(?:[+-]\d+(?:\.\d+)?)?/?")
+_LOCATION_TAGS = ("location", "location-eng", "com.apple.quicktime.location.iso6709")
+
+
+def metadata_from_probe(data: dict) -> dict:
+    out = {}
+    tags = {str(k).lower(): v for k, v in (data.get("format", {}).get("tags") or {}).items()}
+    for key in _LOCATION_TAGS:
+        raw = tags.get(key)
+        match = _LOCATION_RE.fullmatch(raw.strip()) if isinstance(raw, str) else None
+        if match:
+            lat, lon = map(float, match.groups())
+            if -90 <= lat <= 90 and -180 <= lon <= 180 and (lat or lon):
+                out.update(lat=round(lat, 6), lon=round(lon, 6))
+                break
+    make = next((tags[k].strip() for k in ("com.apple.quicktime.make", "make", "manufacturer")
+                 if isinstance(tags.get(k), str) and tags[k].strip()), "")
+    model = next((tags[k].strip() for k in ("com.apple.quicktime.model", "model", "device_model")
+                  if isinstance(tags.get(k), str) and tags[k].strip()), "")
+    if model:
+        out["camera"] = (model if make and make.split()[0].lower() in model.lower()
+                         else f"{make} {model}".strip())[:512]
+    elif make:
+        out["camera"] = make[:512]
+    for stream in data.get("streams", []):
+        if stream.get("codec_type") != "video" or stream.get("disposition", {}).get("attached_pic"):
+            continue
+        w, h = stream.get("width"), stream.get("height")
+        if type(w) is int and type(h) is int and 0 < w <= 200000 and 0 < h <= 200000:
+            out.update(width=w, height=h)
+            break
+    return out
+
+
+def probe_metadata(src: str, protocols: str, ext: str) -> dict:
+    """Read container metadata without decoding frames or copying the original."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise ConnectionError("ffprobe unavailable")
+    dem = DEMUXER.get(ext)
+    if not dem:
+        return {}
+    cmd = [ffprobe, "-v", "error", "-max_alloc", "67108864",
+           "-protocol_whitelist", protocols, "-probesize", "5000000",
+           "-analyzeduration", "2000000", "-f", dem,
+           "-show_entries", "format_tags:stream=codec_type,width,height:stream_disposition=attached_pic",
+           "-of", "json", "-i", src]
+    try:
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=20, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError("ffprobe metadata deadline") from exc
+    if result.returncode:
+        # A readable but invalid/unsupported container has no usable metadata.
+        return {}
+    if len(result.stdout) > 1024**2:
+        return {}
+    return metadata_from_probe(json.loads(result.stdout))
 
 
 def picture_fix(demuxer: str) -> str:

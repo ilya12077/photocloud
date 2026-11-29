@@ -244,6 +244,33 @@ def video_source(source):
             pass
 
 
+
+def local_video_info(f, ext):
+    """Use the same seekable Range source in standalone/development mode."""
+    from . import video
+
+    class Source:
+        def __init__(self):
+            self.size = f.seek(0, 2)
+            self.lock = threading.Lock()
+            self.error = None
+
+        def _at_unlocked(self, pos, count):
+            try:
+                f.seek(pos)
+                return f.read(count)
+            except Exception as exc:
+                self.error = exc
+                raise
+
+    source = Source()
+    with video_source(source) as src:
+        result = video.probe_metadata(src, "http,tcp", ext)
+    if source.error is not None:
+        raise source.error
+    return result
+
+
 def process(source, msg):
     from . import geo, images, transcode, video, meta
     op = msg["op"]
@@ -257,6 +284,10 @@ def process(source, msg):
             raise ValueError("invalid decode limit")
         limit = min(limit, 256 * 1024**2)
         if op == "info":
+            if ext in video.DEMUXER:
+                with video_source(source) as src:
+                    info = video.probe_metadata(src, "http,tcp", ext)
+                return json.dumps(info, allow_nan=False).encode()
             head = source.read(512*1024) if ext in (".heic", ".heif") else images.read_head(source)
             info = geo.exif_info(head)
             if ext in (".heic", ".heif") and "lat" not in info and source.size > len(head):
