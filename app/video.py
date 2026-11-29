@@ -5,6 +5,9 @@ HLS-плейлист), мог бы заставить ffmpeg прочитать 
 from __future__ import annotations
 
 import logging
+import contextlib
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
 import os
@@ -379,3 +382,102 @@ def frame(ffmpeg: str, src: str, protocols: str, ext: str, box: int, quality: in
     log.warning("ffmpeg не смог взять кадр из %s (код %s): %s || файл: %s", ext, code,
                 _clean_err(last.stderr), info)
     raise ValueError("no frame")
+
+
+@contextlib.contextmanager
+def video_source(source):
+    """A private, temporary loopback HTTP Range endpoint for one opened source."""
+    stopped = threading.Event()
+    route = '/' + secrets.token_urlsafe(32)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_HEAD(self):
+            self.serve(False)
+
+        def do_GET(self):
+            self.serve(True)
+
+        def serve(self, body):
+            if self.path != route:
+                self.send_error(404)
+                return
+            size = source.size
+            start, end, status = 0, size-1, 200
+            header = self.headers.get("Range")
+            if header:
+                match = re.fullmatch(r"bytes=(\d*)-(\d*)", header)
+                if not match or not any(match.groups()):
+                    self.send_error(416)
+                    return
+                a, b = match.groups()
+                start = int(a) if a else max(0, size-int(b))
+                end = min(int(b), size-1) if a and b else size-1
+                status = 206
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            self.send_response(status)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end-start+1))
+            self.send_header("Connection", "close")
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            if body:
+                try:
+                    while start <= end and not stopped.is_set():
+                        with source.lock:
+                            if stopped.is_set():
+                                break
+                            data = source._at_unlocked(start, min(256 * 1024, end-start+1))
+                        if not data:
+                            break
+                        self.wfile.write(data)
+                        start += len(data)
+                except (OSError, ValueError):
+                    pass
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=http.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{http.server_port}{route}"
+    finally:
+        stopped.set()
+        http.shutdown()
+        http.server_close()
+        thread.join()
+        # Drain the last Range read before releasing the opened source.
+        with source.lock:
+            pass
+
+
+
+def local_video_info(f, ext):
+    """Probe an already opened file without copying it or exposing its path."""
+
+    class Source:
+        def __init__(self):
+            self.size = f.seek(0, 2)
+            self.lock = threading.Lock()
+            self.error = None
+
+        def _at_unlocked(self, pos, count):
+            try:
+                f.seek(pos)
+                return f.read(count)
+            except Exception as exc:
+                self.error = exc
+                raise
+
+    source = Source()
+    with video_source(source) as src:
+        result = probe_metadata(src, "http,tcp", ext)
+    if source.error is not None:
+        raise source.error
+    return result

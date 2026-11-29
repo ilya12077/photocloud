@@ -24,7 +24,7 @@ LABEL org.opencontainers.image.version=$VERSION
 
 # непривилегированный пользователь; писать можно только в /data
 RUN useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin photocloud \
- && mkdir -p /data /run/photocloud-media && chown photocloud:photocloud /data /run/photocloud-media
+ && mkdir -p /data && chown photocloud:photocloud /data
 USER photocloud
 VOLUME ["/data"]
 EXPOSE 8099

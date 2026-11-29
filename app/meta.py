@@ -288,11 +288,8 @@ def taken_at(f, ext: str, size: int, tz: ZoneInfo) -> float | None:
 
 
 def read_taken(opener, ext, size, tz):
-    """Use the same decoder boundary as previews whenever configured."""
+    """Read capture time from a bounded, seekable source."""
     if not needs_scan(ext):
         return None
-    from . import media_worker
-    if media_worker.enabled():
-        return media_worker.request("taken", opener, ext=ext, tz=str(tz))
     with opener() as f:
         return taken_at(f, ext, size, tz)

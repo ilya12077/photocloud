@@ -1,1 +1,0 @@
-"""Reproducible PhotoCloud performance checks."""

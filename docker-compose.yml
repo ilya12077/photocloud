@@ -5,15 +5,11 @@ services:
     build: .
     image: photocloud:latest
     container_name: photocloud
-    depends_on:
-      - media-worker
     restart: unless-stopped
     # сеть хоста: контейнер видит ПК в локалке (SMB) и настроенный сервис автоматизации,
     # а прокси ходит к нему по адресу сервер:8099. Мимо прокси запросы получают 403 (TRUSTED_PROXIES).
     network_mode: host
     environment:
-      MEDIA_WORKER_SOCKET: /run/photocloud-media/worker.sock
-      MEDIA_WORKER_SLOTS: ${MEDIA_WORKER_SLOTS:-8}
       PORT: ${PORT:-8099}
       SMB_HOST: ${SMB_HOST}
       SMB_SHARE: ${SMB_SHARE}
@@ -43,7 +39,6 @@ services:
       PUBLIC_NAME: ${PUBLIC_NAME:-Галерея}
     volumes:
       - photocloud-data:/data      # пользователи, сессии, кэш дат, журнал
-      - photocloud-media-ipc:/run/photocloud-media:ro
     # защита контейнера
     read_only: true
     tmpfs:
@@ -57,28 +52,6 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
-  media-worker:
-    image: photocloud:latest
-    command: ["python", "-m", "app.media_worker"]
-    environment:
-      MEDIA_WORKER_SLOTS: ${MEDIA_WORKER_SLOTS:-8}
-    restart: unless-stopped
-    network_mode: none
-    read_only: true
-    user: "10001:10001"
-    cap_drop: [ALL]
-    security_opt:
-      - no-new-privileges:true
-    tmpfs:
-      - /tmp:size=64m,noexec,nosuid,nodev
-    volumes:
-      - photocloud-media-ipc:/run/photocloud-media
-    # Eight children share this hard memory ceiling; tune both to host capacity.
-    mem_limit: ${MEDIA_WORKER_MEMORY:-2g}
-    pids_limit: 256
-    healthcheck:
-      disable: true
 
 volumes:
   photocloud-data:
-  photocloud-media-ipc:

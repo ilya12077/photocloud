@@ -52,8 +52,6 @@ jobs:
     steps:
       - name: Check out the repo
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 3
       
       - uses: actions/setup-python@v5
         with:
@@ -66,21 +64,6 @@ jobs:
           node --check app/static/admin.js
           python -m py_compile pc/photocloud_pc.pyw backup/photocloud_backup.pyw
           python -m unittest discover -s tests -v
-
-      - name: Compare media worker performance
-        continue-on-error: true
-        timeout-minutes: 4
-        run: |
-          if ! git diff --name-only HEAD^ HEAD | grep -Eq '^app/(media_worker|images|geo|video|meta)\.py$|^\.github/workflows/main\.yml$'; then
-            echo "Media decoder unchanged; skipping benchmark"
-            exit 0
-          fi
-          base=HEAD^
-          if [ "$(git show HEAD^:app/VERSION)" = "$(cat app/VERSION)" ]; then
-            base=HEAD~2
-          fi
-          git worktree add --detach "$RUNNER_TEMP/media-baseline" "$base"
-          python -m benchmarks.media_worker --baseline "$RUNNER_TEMP/media-baseline" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Start PhotoCloud and check HTTP responses
         run: |

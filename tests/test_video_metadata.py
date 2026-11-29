@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app import video, media_worker
+from app import video
 from app.db import DB, INFO_EVERY, INFO_VERSION
 
 
@@ -28,7 +28,7 @@ class VideoMetadataTests(unittest.TestCase):
                             "-c:v", "mpeg4", "-metadata", "location=+12.3456+098.7654/",
                             str(path)], check=True, timeout=20)
             with path.open("rb") as source:
-                info = media_worker.local_video_info(source, ".mp4")
+                info = video.local_video_info(source, ".mp4")
             self.assertEqual((info["lat"], info["lon"]), (12.3456, 98.7654))
             self.assertEqual((info["width"], info["height"]), (64, 48))
 

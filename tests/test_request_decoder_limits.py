@@ -74,15 +74,17 @@ class DecoderLimitTests(unittest.TestCase):
                 buffer.write(b"5")
             self.assertEqual(buffer.getvalue(),b"1234")
 
-    def test_capture_date_routes_to_worker_without_local_parser(self):
-        from app import media_worker
-        with patch.object(media_worker,"enabled",return_value=True), \
-             patch.object(media_worker,"request",return_value=1700000000) as remote, \
-             patch.object(meta,"taken_at",side_effect=AssertionError("local parser")):
-            opener=Mock()
-            self.assertEqual(meta.read_taken(opener,".mp4",100,"UTC"),1700000000)
-            remote.assert_called_once_with("taken",opener,ext=".mp4",tz="UTC")
-            opener.assert_not_called()
+    def test_capture_date_reads_opened_source(self):
+        opener = Mock()
+        opened = opener.return_value.__enter__ = Mock()
+        opener.return_value.__exit__ = Mock(return_value=False)
+        with patch.object(meta, "taken_at", return_value=1700000000) as parse:
+            self.assertEqual(meta.read_taken(opener, ".mp4", 100, "UTC"), 1700000000)
+            parse.assert_called_once_with(opened.return_value, ".mp4", 100, "UTC")
+            opener.assert_called_once_with()
+        opener.reset_mock()
+        self.assertIsNone(meta.read_taken(opener, ".png", 100, "UTC"))
+        opener.assert_not_called()
 
     def test_real_ffmpeg_frame_under_linux_limits(self):
         ffmpeg = video.find_ffmpeg("")

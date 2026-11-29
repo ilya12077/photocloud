@@ -29,14 +29,9 @@ jobs:
           export PYTHONPATH="$PWD"
           python tests/gallery_days_fixture.py "$RUNNER_TEMP/gallery-fixture"
           export STORAGE=local LOCAL_ROOT="$RUNNER_TEMP/gallery-fixture/media" DATA_DIR="$RUNNER_TEMP/gallery-fixture/data" REQUIRE_PROXY=false COOKIE_SECURE=false PORT=19872
-          export MEDIA_WORKER_SOCKET="$RUNNER_TEMP/media-worker.sock"
-          python -m app.media_worker > "$RUNNER_TEMP/media-worker.log" 2>&1 &
-          worker=$!
-          for i in $(seq 1 50); do test -S "$MEDIA_WORKER_SOCKET" && break; sleep .1; done
-          test -S "$MEDIA_WORKER_SOCKET"
           python -m uvicorn app.main:app --host 127.0.0.1 --port 19872 > "$RUNNER_TEMP/gallery-server.log" 2>&1 &
           server=$!
-          trap 'kill "$server" "$worker" 2>/dev/null || true' EXIT
+          trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --retry 20 --retry-connrefused --retry-delay 1 -fsS "$GALLERY_TEST_URL/admin" -o /dev/null
           node tests/gallery_days_browser.cjs
       - uses: actions/upload-artifact@v4
