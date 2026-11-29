@@ -19,6 +19,20 @@ class VideoMetadataTests(unittest.TestCase):
         for raw in ("+91.0+037.0/", "+55.0-181.0/", "bad", "+00.0+000.0/"):
             self.assertEqual(video.metadata_from_probe({"format": {"tags": {"location": raw}}}), {})
 
+    def test_probe_uses_bounded_subprocess(self):
+        result = subprocess.CompletedProcess([], 0, b'{"streams":[]}', b"")
+        with patch.object(video.shutil, "which", return_value="/synthetic/ffprobe"), \
+             patch.object(video, "_run", return_value=result) as run:
+            self.assertEqual(video.probe_metadata("http://127.0.0.1:1234/source", "http,tcp", ".mp4"), {})
+            cmd, timeout = run.call_args.args
+            self.assertEqual(timeout, 20)
+            self.assertEqual(cmd[0], "/synthetic/ffprobe")
+            self.assertEqual(run.call_args.kwargs,
+                             {"max_stdout": 1024**2, "max_stderr": 512*1024, "child_limits": True})
+            run.side_effect = subprocess.TimeoutExpired(cmd, 20)
+            with self.assertRaises(TimeoutError):
+                video.probe_metadata("http://127.0.0.1:1234/source", "http,tcp", ".mp4")
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "system ffmpeg/ffprobe")
     def test_real_mp4_range_source(self):
         with tempfile.TemporaryDirectory() as root:

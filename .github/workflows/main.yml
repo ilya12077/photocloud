@@ -46,9 +46,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
-      tags: ${{ steps.meta.outputs.tags }}
     steps:
       - name: Check out the repo
         uses: actions/checkout@v4
@@ -111,42 +108,3 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ steps.ver.outputs.version }}
-
-  mirror_to_dockerhub:
-    # Зеркало отключено; для возобновления публикации убрать условие if.
-    if: ${{ false }}
-    name: Optional mirror to Docker Hub
-    needs: push_to_registry
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    continue-on-error: true
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@f4ef78c080cd8ba55a85445d5b36e214a81df20a
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Log in to Docker Hub
-        uses: docker/login-action@f4ef78c080cd8ba55a85445d5b36e214a81df20a
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
-      - name: Copy the tested image without rebuilding
-        env:
-          SOURCE_IMAGE: ghcr.io/${{ github.repository }}@${{ needs.push_to_registry.outputs.digest }}
-          SOURCE_TAGS: ${{ needs.push_to_registry.outputs.tags }}
-        run: |
-          docker pull "$SOURCE_IMAGE"
-          while IFS= read -r source_tag; do
-            [ -n "$source_tag" ] || continue
-            target="OWNER/REPOSITORY:${source_tag##*:}"
-            docker tag "$SOURCE_IMAGE" "$target"
-            docker push "$target"
-          done <<< "$SOURCE_TAGS"
-      - name: Report mirror failure
-        if: failure()
-        run: echo '::warning::Docker Hub mirror failed. The tested image is already available in GHCR.'

@@ -1,5 +1,6 @@
 """Bounded signed requests and FFmpeg pipe output regressions."""
 import asyncio
+import os
 import sys
 import io
 from pathlib import Path
@@ -59,6 +60,14 @@ class DecoderLimitTests(unittest.TestCase):
                 video._run([sys.executable,"-c",f"import sys; sys.{stream}.buffer.write(b'x'*1000000)"],
                            5, **kwargs)
         self.assertEqual(video._run([sys.executable,"-c","print('ok')"],5).stdout,b"ok\n")
+
+    def test_limited_decoder_does_not_inherit_credentials(self):
+        names = ("HA_TOKEN", "SMB_PASSWORD", "GOOGLE_CLIENT_SECRET", "YANDEX_CLIENT_SECRET")
+        with patch.dict(os.environ, {key: "synthetic-test-secret" for key in names}):
+            code = "import os; print(any(k in os.environ for k in " + repr(names) + "))"
+            result = video._run([sys.executable, "-c", code], 5, child_limits=True)
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(result.stdout.strip(), b"False")
 
     def test_timeout_reaps_process_and_releases_slot(self):
         with self.assertRaises(subprocess.TimeoutExpired):

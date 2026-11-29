@@ -238,7 +238,7 @@ async def lifespan(_app):
     else:
         log.warning("ffmpeg не найден — у видео не будет эскизов (pip install imageio-ffmpeg)")
     if SETUP_TOKEN:
-        # ссылка — на внешний адрес сайта, если он известен (через прокси), иначе на localhost
+        # ссылка — на внешний адрес сайта, если он известен (через обратный прокси), иначе на localhost
         base = S.public_url or (sorted(S.allowed_origins)[0] if S.allowed_origins else "") \
             or f"http://{'localhost' if S.bind in ('0.0.0.0', '127.0.0.1') else S.bind}:{S.port}"
         log.warning("Пользователей нет. Создай администратора по ссылке (одноразовая, только в этой консоли):\n"
@@ -4641,12 +4641,12 @@ async def admin_settings_save(request: Request, s: Session = Depends(require_adm
 @app.post("/api/admin/notify-test", dependencies=[Depends(require_csrf)])
 async def admin_notify_test(s: Session = Depends(require_admin)):
     if not S.ha_notify_service or not S.ha_token:
-        return _bad("не задан сервис уведомлений или токен HA")
+        return _bad("не задан сервис уведомлений или токен API")
     svc = await ha.notify_service()
     if not svc:
         return _bad(f"не удалось получить сервис уведомлений из {S.ha_notify_service} (см. журнал)", 502)
     ok = await ha.call(svc, {"title": S.public_name, "message": f"Тестовое уведомление от {s.user} → {svc}"})
-    return no_store(JSONResponse({"ok": ok}) if ok else _bad("HA не принял вызов (см. логи)", 502))
+    return no_store(JSONResponse({"ok": ok}) if ok else _bad("Сервис автоматизации не принял вызов (см. логи)", 502))
 
 
 @app.post("/api/admin/cache/clear", dependencies=[Depends(require_csrf)])

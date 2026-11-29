@@ -1,4 +1,4 @@
-"""Linux resource limits for an FFmpeg child, without preexec_fn in threads."""
+"""Linux resource limits for FFmpeg/FFprobe, without preexec_fn in threads."""
 import ctypes
 import os
 import resource
@@ -9,7 +9,7 @@ import sys
 def main():
     parent, timeout = int(sys.argv[1]), int(sys.argv[2])
     command = sys.argv[3:]
-    # Kill the decoder if its calling worker or web server dies.
+    # Kill the decoder if its calling web server dies.
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
         raise SystemExit(125)

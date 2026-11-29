@@ -6,8 +6,8 @@ services:
     image: photocloud:latest
     container_name: photocloud
     restart: unless-stopped
-    # сеть хоста: контейнер видит ПК в локалке (SMB) и настроенный сервис автоматизации,
-    # а прокси ходит к нему по адресу сервер:8099. Мимо прокси запросы получают 403 (TRUSTED_PROXIES).
+    # Контейнеру нужен доступ к SMB и настроенным сетевым сервисам.
+    # Внешний доступ через доверенный обратный прокси (TRUSTED_PROXIES).
     network_mode: host
     environment:
       PORT: ${PORT:-8099}

@@ -74,14 +74,13 @@ def probe_metadata(src: str, protocols: str, ext: str) -> dict:
            "-show_entries", "format_tags:stream=codec_type,width,height:stream_disposition=attached_pic",
            "-of", "json", "-i", src]
     try:
-        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=20, check=False)
+        # Use the same bounded, isolated subprocess launch as FFmpeg.
+        result = _run(cmd, 20, max_stdout=1024**2, max_stderr=512*1024,
+                      child_limits=True)
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError("ffprobe metadata deadline") from exc
     if result.returncode:
         # A readable but invalid/unsupported container has no usable metadata.
-        return {}
-    if len(result.stdout) > 1024**2:
         return {}
     return metadata_from_probe(json.loads(result.stdout))
 
@@ -212,8 +211,8 @@ def stop(tag: str) -> int:
     return len(procs)
 
 
-# Bound all FFmpeg output, including diagnostics and probes, before it
-# accumulates in memory. The semaphore is shared by previews and transcodes.
+# Bound all decoder output before it accumulates in memory.
+# The semaphore is shared by FFmpeg previews, transcodes and FFprobe.
 MAX_STDOUT = 32 * 1024 * 1024
 MAX_STDERR = 512 * 1024
 _FFMPEG_SLOTS = threading.BoundedSemaphore(2)
@@ -231,12 +230,20 @@ def _run(cmd: list[str], timeout: int, max_stdout=MAX_STDOUT, max_stderr=MAX_STD
     chunks = [bytearray(), bytearray()]
     try:
         actual = cmd
-        if child_limits and sys.platform.startswith("linux"):
-            # Avoid preexec_fn in the threaded web server. The helper sets
-            # hard process limits and then execs FFmpeg, retaining its PID.
-            actual = [sys.executable, "-m", "app.ffmpeg_limits", str(os.getpid()),
-                      str(timeout), *cmd]
-        pr = subprocess.Popen(actual, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env = None
+        if child_limits:
+            # Never pass application credentials even to the resource-limit helper.
+            allowed = {"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ"}
+            if sys.platform == "win32":
+                allowed |= {"SYSTEMROOT", "WINDIR", "TEMP", "TMP"}
+            env = {key: value for key, value in os.environ.items()
+                   if key.upper() in allowed}
+            if sys.platform.startswith("linux"):
+                # No preexec_fn in the threaded server; use the trusted helper
+                # by absolute path so it does not depend on PYTHONPATH.
+                helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ffmpeg_limits.py")
+                actual = [sys.executable, helper, str(os.getpid()), str(timeout), *cmd]
+        pr = subprocess.Popen(actual, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                               creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
         if tag:
             with _procs_mu:

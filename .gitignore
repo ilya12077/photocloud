@@ -1,12 +1,37 @@
-# секреты и данные — никогда не в репозиторий
+# Local configuration, credentials, data and logs
 .env
+.env.*
+*.env
+!.env.example
+stack.env
+secrets/
 data/
 *.pem
 *.key
+*.pfx
+*.p12
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.log
+*.log.*
+users.json
+settings.json
+config.json
+docker-compose.override.yml
+docker-compose.override.yaml
+
+# Local tools and caches
 .venv/
+venv/
 __pycache__/
 *.pyc
 .idea/
-# журнал клиента бэкапа
-backup/backup.log*
+# Backup client temporary files
 backup/*.new
