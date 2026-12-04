@@ -13,6 +13,8 @@ from unittest.mock import Mock, patch
 from fastapi import HTTPException
 from app import video, images, meta
 from test_offline import production_function
+from app.public_errors import public_error, PC_ERRORS
+from app.pc import PcError
 
 
 class RequestLimitTests(unittest.TestCase):
@@ -21,7 +23,8 @@ class RequestLimitTests(unittest.TestCase):
         self.auth.check.return_value = {"id":"pc"}
         return production_function("app/main.py", "require_pc", globals_=dict(
             HTTPException=HTTPException, ip_of=lambda r: "test",
-            limiter=SimpleNamespace(blocked=lambda *a, **k: 0), pcauth=self.auth))
+            PcError=PcError, public_error=public_error, PC_ERRORS=PC_ERRORS, audit=Mock(),
+            limiter=SimpleNamespace(blocked=lambda *a, **k: 0, fail=Mock(return_value=False)), pcauth=self.auth))
 
     def request(self, chunks, headers=None):
         async def stream():
@@ -51,6 +54,21 @@ class RequestLimitTests(unittest.TestCase):
             asyncio.run(endpoint(self.request([b"x"*(512*1024+1)], {"content-length":"1"})))
         self.assertEqual(exc.exception.status_code,413)
         self.auth.check.assert_not_called()
+
+    def test_signed_auth_error_does_not_disclose_exception(self):
+        endpoint = self.endpoint()
+        self.auth.check.side_effect = PcError("synthetic-secret /internal/path")
+        with self.assertRaises(HTTPException) as exc:
+            asyncio.run(endpoint(self.request([])))
+        self.assertEqual(exc.exception.status_code, 401)
+        self.assertEqual(exc.exception.detail, "pc denied")
+
+    def test_expired_session_keeps_protocol_message(self):
+        endpoint = self.endpoint()
+        self.auth.check.side_effect = PcError("session")
+        with self.assertRaises(HTTPException) as exc:
+            asyncio.run(endpoint(self.request([])))
+        self.assertEqual(exc.exception.detail, "pc session")
 
 
 class DecoderLimitTests(unittest.TestCase):

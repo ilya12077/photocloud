@@ -26,6 +26,7 @@ from app.library import Library
 from app.storage import LocalStorage
 from app.uploads import UploadQueue, destination_folder, media_name
 from test_offline import ROOT, production_function
+from app.public_errors import public_error, FILE_ERRORS
 
 
 class UploadLifecycleIntegrationTests(unittest.TestCase):
@@ -71,7 +72,7 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         async def thread(fn, *args, **kwargs):
             return fn(*args)
 
-        scope = dict(app=SimpleNamespace(post=lambda *a, **kw: lambda f: f),
+        scope = dict(public_error=public_error, FILE_ERRORS=FILE_ERRORS, app=SimpleNamespace(post=lambda *a, **kw: lambda f: f),
                      Depends=lambda _: None, require_pc=None, _pc_json=lambda r: r.body,
                      run_in_threadpool=thread, on_pc=thread, upload_queue=self.queue,
                      pending_catalogue=self.cat, db=self.db, storage=self.storage,

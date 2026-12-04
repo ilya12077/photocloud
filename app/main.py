@@ -54,6 +54,7 @@ from .library import Library, Photo, folder_ok
 from .sched import PRIO_GRID, PRIO_PREFETCH, PRIO_QUICK, PRIO_VIEWER, Gone, Scheduler
 from .storage import RESTORED, RestoreWriter, is_missing, is_read_error, is_connection_error, make_storage
 from .processing import ProcessingQueue
+from .public_errors import public_error, PC_ERRORS, ADMIN_ERRORS, FILE_ERRORS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("photocloud")
@@ -1215,8 +1216,9 @@ def _pc_fail(request: Request, what: str, e: Exception, code: int = 401) -> JSON
     ip = ip_of(request)
     if limiter.fail(ip):
         audit("lockout", "", ip, "клиент ПК: неверные подписи, блок 15 мин")
-    audit("pc_denied", "", ip, f"{what}: {e}")
-    return no_store(JSONResponse({"error": str(e)}, code))
+    message = public_error(e, PC_ERRORS, "авторизация клиента ПК отклонена")
+    audit("pc_denied", "", ip, f"{what}: {message}")
+    return no_store(JSONResponse({"error": message}, code))
 
 
 async def require_pc(request: Request) -> dict:
@@ -1238,11 +1240,12 @@ async def require_pc(request: Request) -> dict:
         sess = pcauth.check(h.get("x-pc-sid", ""), h.get("x-pc-ts", ""), h.get("x-pc-ctr", ""), h.get("x-pc-mac", ""),
                             request.method, request.url.path + ("?" + q if q else ""), body)
     except PcError as e:
-        if str(e) != "session":                   # истёкшая сессия — обычное дело, не попытка подбора
+        message = public_error(e, PC_ERRORS, "denied")
+        if message != "session":                   # истёкшая сессия — обычное дело, не попытка подбора
             if limiter.fail(ip):
                 audit("lockout", "", ip, "клиент ПК: неверные подписи, блок 15 мин")
-            audit("pc_denied", "", ip, str(e))
-        raise HTTPException(401, "pc " + str(e)) from None
+            audit("pc_denied", "", ip, message)
+        raise HTTPException(401, "pc " + message) from None
     request.state.body = body
     return sess
 
@@ -1414,7 +1417,7 @@ async def pc_upload_reserve(request: Request, _: dict = Depends(require_pc)):
     try:
         await on_pc(reserve, timeout=60)
     except (ValueError,OSError) as exc:
-        raise HTTPException(409,str(exc)) from None
+        raise HTTPException(409, public_error(exc, FILE_ERRORS, "не удалось зарегистрировать перенос")) from None
     return no_store(JSONResponse({"ok":True,"destination":destination}))
 
 
@@ -1463,7 +1466,7 @@ async def pc_upload_release(request: Request, _: dict = Depends(require_pc)):
     try:
         await on_pc(release, timeout=120)
     except (ValueError, OSError) as exc:
-        raise HTTPException(409, str(exc)) from None
+        raise HTTPException(409, public_error(exc, FILE_ERRORS, "не удалось отменить регистрацию переноса")) from None
     archive_scan.note()
     return no_store(JSONResponse({"ok": True}))
 
@@ -1505,7 +1508,8 @@ async def pc_upload_discard(request: Request, _: dict = Depends(require_pc)):
             await on_pc(discard, item, timeout=60)
             deleted.append(item["id"])
         except (ValueError, OSError, ConnectionError, TimeoutError) as exc:
-            failures.append({"id":item["id"], "reason":str(exc)[:160]})
+            log.warning("удаление загрузки: %s", type(exc).__name__)
+            failures.append({"id":item["id"], "reason":public_error(exc, FILE_ERRORS, "не удалось удалить загрузку")})
     if deleted:
         audit("upload_discard", "клиент ПК", ip_of(request), f"удалено из Restored: {len(deleted)}")
     return no_store(JSONResponse({"ok":not failures,"deleted":deleted,"errors":failures}))
@@ -1565,7 +1569,7 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
             if Path(filename).suffix.lower() != Path(item["name"]).suffix.lower():
                 raise ValueError("тип файла изменился")
         except ValueError as e:
-            raise HTTPException(400, str(e)) from None
+            raise HTTPException(400, public_error(e, FILE_ERRORS, "неверный путь переноса")) from None
 
         reserved = await run_in_threadpool(pending_catalogue.reservation, ident)
         if not reserved or reserved[:2] != (item["sha"],destination):
@@ -1611,7 +1615,8 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
         try:
             await on_pc(confirm, timeout=3600)
         except (ValueError, OSError) as e:
-            raise HTTPException(409, str(e)) from None
+            log.warning("подтверждение переноса: %s", type(e).__name__)
+            raise HTTPException(409, public_error(e, FILE_ERRORS, "не удалось подтвердить перенос")) from None
         audit("upload_imported", "клиент ПК", ip_of(request), destination)
         return {"ok":True,"id":ident,"destination":destination}
 
@@ -1638,9 +1643,10 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
             completed.append(result)
             fresh += not result.get("already",False)
         except HTTPException as exc:
-            failures.append({"id":it["id"],"reason":str(exc.detail)[:160]})
+            failures.append({"id":it["id"],"reason":public_error(exc.detail, FILE_ERRORS, "ошибка подтверждения")})
         except (OSError,ValueError,ConnectionError,TimeoutError) as exc:
-            failures.append({"id":it["id"],"reason":str(exc)[:160]})
+            log.warning("подтверждение загрузки: %s", type(exc).__name__)
+            failures.append({"id":it["id"],"reason":public_error(exc, FILE_ERRORS, "ошибка подтверждения")})
         except Exception:
             log.exception("подтверждение загрузки %s",it["id"])
             failures.append({"id":it["id"],"reason":"ошибка подтверждения"})
@@ -4060,7 +4066,7 @@ async def admin_backup_token_add(request: Request, s: Session = Depends(require_
     try:
         token, t = await run_in_threadpool(tokens.create, name, user)
     except ValueError as e:
-        return _bad(str(e))
+        return _bad(public_error(e, ADMIN_ERRORS, "недопустимые параметры"))
     audit("backup_token_add", s.user, ip_of(request), f"«{t.name}» для {user}")
     if await PC.is_up():
         library.start_hashes(storage)        # первый клиент — хеши начнём считать сразу
@@ -4313,7 +4319,7 @@ async def admin_setup(request: Request):
     try:
         await run_in_threadpool(users.add, u, pw, "admin")
     except UserError as e:
-        return _bad(str(e))
+        return _bad(public_error(e, ADMIN_ERRORS, "недопустимые параметры"))
     SETUP_TOKEN = ""
     audit("setup", u, ip, "создан первый администратор")
     return no_store(JSONResponse({"ok": True}))
@@ -4397,7 +4403,7 @@ async def admin_user_add(request: Request, s: Session = Depends(require_admin)):
     try:
         await run_in_threadpool(users.add, u, pw, role)
     except UserError as e:
-        return _bad(str(e))
+        return _bad(public_error(e, ADMIN_ERRORS, "недопустимые параметры"))
     audit("user_add", s.user, ip_of(request), f"{u} ({role})")
     return no_store(JSONResponse({"ok": True}))
 
@@ -4411,7 +4417,7 @@ async def admin_user_password(request: Request, name: str, s: Session = Depends(
     try:
         await run_in_threadpool(users.set_password, name, d["p"])
     except UserError as e:
-        return _bad(str(e))
+        return _bad(public_error(e, ADMIN_ERRORS, "недопустимые параметры"))
     n = sessions.revoke_user(name)          # смена пароля выкидывает все сессии пользователя
     audit("user_password", s.user, ip_of(request), f"{name}, закрыто сессий: {n}")
     return no_store(JSONResponse({"ok": True, "revoked": n}))
@@ -4437,7 +4443,7 @@ async def _user_ext(request: Request, name: str, kind: str, s: Session):
     try:
         await run_in_threadpool(users.set_ext, kind, name, email or None)
     except UserError as e:
-        return _bad(str(e))
+        return _bad(public_error(e, ADMIN_ERRORS, "недопустимые параметры"))
     audit("user_" + kind, s.user, ip_of(request), f"{name} -> {email or 'отвязан'}")
     return no_store(JSONResponse({"ok": True}))
 
@@ -4453,7 +4459,7 @@ async def admin_user_wake(request: Request, name: str, s: Session = Depends(requ
     try:
         users.set_wake(name, allow)
     except UserError as e:
-        return _bad(str(e))
+        return _bad(public_error(e, ADMIN_ERRORS, "недопустимые параметры"))
     audit("user_wake", s.user, ip_of(request), f"{name} -> {'может' if allow else 'не может'} включать ПК")
     return no_store(JSONResponse({"ok": True}))
 
@@ -4495,7 +4501,7 @@ async def admin_user_passkey(request: Request, name: str, s: Session = Depends(r
     try:
         await run_in_threadpool(users.set_passkey_offer, name, mode == "offer")
     except UserError as e:
-        return _bad(str(e))
+        return _bad(public_error(e, ADMIN_ERRORS, "недопустимые параметры"))
     detail = name
     if mode == "delete":
         detail += f", удалено ключей: {await run_in_threadpool(db.passkeys_delete_user, name)}"
@@ -4513,7 +4519,7 @@ async def admin_user_2fa(request: Request, name: str, s: Session = Depends(requi
     try:
         await run_in_threadpool(users.totp_set, name, mode)
     except UserError as e:
-        return _bad(str(e))
+        return _bad(public_error(e, ADMIN_ERRORS, "недопустимые параметры"))
     audit({"on": "2fa_on", "off": "2fa_off", "reset": "2fa_reset"}[mode], s.user, ip_of(request), name)
     return no_store(JSONResponse({"ok": True}))
 
@@ -4538,7 +4544,7 @@ async def admin_user_folders(request: Request, name: str, s: Session = Depends(r
     try:
         users.set_folders(name, folders, exclude)
     except UserError as e:
-        return _bad(str(e))
+        return _bad(public_error(e, ADMIN_ERRORS, "недопустимые параметры"))
     what = "все" if folders is None else ", ".join(folders) or "никакие"
     audit("user_folders", s.user, ip_of(request), f"{name} -> {what}" + (f", кроме {', '.join(exclude)}" if exclude else ""))
     return no_store(JSONResponse({"ok": True}))
@@ -4551,7 +4557,7 @@ async def admin_user_role(request: Request, name: str, s: Session = Depends(requ
     try:
         users.set_role(name, d.get("role"))
     except UserError as e:
-        return _bad(str(e))
+        return _bad(public_error(e, ADMIN_ERRORS, "недопустимые параметры"))
     audit("user_role", s.user, ip_of(request), f"{name} -> {d.get('role')}")
     return no_store(JSONResponse({"ok": True}))
 
@@ -4564,7 +4570,7 @@ async def admin_user_delete(request: Request, name: str, s: Session = Depends(re
     try:
         users.delete(name)
     except UserError as e:
-        return _bad(str(e))
+        return _bad(public_error(e, ADMIN_ERRORS, "недопустимые параметры"))
     n = sessions.revoke_user(name)
     nt = tokens.revoke_user(name)
     await run_in_threadpool(db.user_forget, name)          # его скрытые, группы, избранное
@@ -4621,7 +4627,7 @@ async def admin_settings_save(request: Request, s: Session = Depends(require_adm
         for k, v in d.items():
             new[k] = config.validate_override(S, k, v)
     except config.ConfigError as e:
-        return _bad(str(e))
+        return _bad(public_error(e, ADMIN_ERRORS, "недопустимые параметры"))
     changed = [k for k, v in new.items() if getattr(S, k) != v]
     for k, v in new.items():
         setattr(S, k, v)
@@ -4630,7 +4636,8 @@ async def admin_settings_save(request: Request, s: Session = Depends(require_adm
     try:
         await run_in_threadpool(config.save_overrides, S)
     except OSError as e:
-        return _bad(f"не удалось сохранить: {type(e).__name__}", 500)
+        log.warning("сохранение настроек: %s", type(e).__name__)
+        return _bad("не удалось сохранить настройки", 500)
     if changed:
         audit("settings", s.user, ip_of(request), ", ".join(changed))
     return no_store(JSONResponse({"ok": True, "changed": changed}))
