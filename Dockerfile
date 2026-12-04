@@ -2,7 +2,7 @@
 FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
-    PHOTOCLOUD_DOCKER=1 \
+    PHOTOCLOUD_DOCKER=1 TZ=Europe/Moscow \
     STORAGE=smb DATA_DIR=/data BIND=0.0.0.0 PORT=8099 COOKIE_SECURE=true
 
 # системный ffmpeg (эскизы видео, перекодирование) и база часовых поясов

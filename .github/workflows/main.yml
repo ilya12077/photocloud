@@ -85,13 +85,21 @@ jobs:
       - name: Test with the Python and dependencies from the Docker image
         run: |
           docker run --rm --entrypoint python photocloud:ci -m pip check
+          docker run --rm --entrypoint python photocloud:ci -c "import time; assert time.strftime('%z') == '+0300', time.strftime('%z')"
           docker run --rm --entrypoint /bin/sh -v "$PWD:/src:ro" photocloud:ci -c '
             set -eu
             mkdir -p /tmp/ci
             cp -R /src/. /tmp/ci/
             cd /tmp/ci
             python --version
-            python -m unittest discover -s tests -v
+            # Desktop-client tests already run on the runner above. The
+            # production server deliberately does not include Tk libraries.
+            for test in tests/test_*.py; do
+              case "$test" in
+                tests/test_pc_restore_live.py|tests/test_pc_startup.py|tests/test_upload_lifecycle_integration.py) continue ;;
+              esac
+              python -m unittest discover -s tests -p "${test##*/}" -v
+            done
           '
 
       - name: Log in to GitHub Container Registry
