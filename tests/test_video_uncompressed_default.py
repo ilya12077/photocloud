@@ -26,8 +26,17 @@ class VideoUncompressedDefaultTests(unittest.TestCase):
         self.assertNotIn("store('pc.vorig')", self.js)
 
     def test_unchecked_video_uses_compressed_hls(self):
-        self.assertIn("if (orig) { v.src = origUrl(ph, false); return; }", self.js)
+        self.assertIn("if (orig) { setSource(origUrl(ph, false)); return; }", self.js)
         self.assertRegex(self.js, r"/eco/index\.m3u8")
+
+
+    def test_autoplay_original_and_hls_and_preserve_pause_when_switching(self):
+        self.assertIn("async function playVideo(ph, tok, startAt, autoplay = true)", self.js)
+        self.assertIn("if (!autoplay || tok !== V.token || v.hidden) return;", self.js)
+        self.assertIn("v.play().catch(err =>", self.js)
+        self.assertIn("err.name !== 'NotAllowedError'", self.js)
+        self.assertIn("V.hls.on(Hls.Events.MANIFEST_PARSED, startPlayback)", self.js)
+        self.assertIn("playVideo(ph, ++V.token, t, playing);", self.js)
 
 
 if __name__ == "__main__":

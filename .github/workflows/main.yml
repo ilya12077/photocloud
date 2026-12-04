@@ -79,6 +79,21 @@ jobs:
           grep -q 'id="bk-tokens"' "$RUNNER_TEMP/admin.html"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/api/pc/marks)" = 401
 
+      - name: Build the actual server image (including pull requests)
+        run: docker build --tag photocloud:ci .
+
+      - name: Test with the Python and dependencies from the Docker image
+        run: |
+          docker run --rm --entrypoint python photocloud:ci -m pip check
+          docker run --rm --entrypoint /bin/sh -v "$PWD:/src:ro" photocloud:ci -c '
+            set -eu
+            mkdir -p /tmp/ci
+            cp -R /src/. /tmp/ci/
+            cd /tmp/ci
+            python --version
+            python -m unittest discover -s tests -v
+          '
+
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550

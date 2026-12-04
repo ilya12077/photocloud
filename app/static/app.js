@@ -2125,7 +2125,7 @@ function stopVideo() {
   $('v-note').hidden = true; $('v-origwrap').hidden = true;
   if (V.hls) { V.hls.destroy(); V.hls = null; }
   if (V.vidPid) { stopServer(V.vidPid); V.vidPid = null; }
-  const v = $('v-video'); v.pause(); v.removeAttribute('src'); v.removeAttribute('poster'); v.load(); v.hidden = true;
+  const v = $('v-video'); v.onloadedmetadata = null; v.pause(); v.removeAttribute('src'); v.removeAttribute('poster'); v.load(); v.hidden = true;
   vzReset();
 }
 
@@ -2139,7 +2139,7 @@ function loadHls() {
   return hlsLib;
 }
 
-async function playVideo(ph, tok, startAt) {
+async function playVideo(ph, tok, startAt, autoplay = true) {
   const v = $('v-video');
   const canTranscode = st.me && st.me.transcode;
   // Новый ключ: после обновления всем по умолчанию открываем исходный файл,
@@ -2153,8 +2153,25 @@ async function playVideo(ph, tok, startAt) {
       ? 'Браузер может не воспроизвести этот формат без сжатия. Сними галочку «без сжатия» или скачай файл кнопкой ⤓.'
       : 'Этот формат видео браузер не воспроизводит — скачай файл кнопкой ⤓.';
   }
-  if (startAt) v.addEventListener('loadedmetadata', () => { v.currentTime = startAt; }, { once: true });
-  if (orig) { v.src = origUrl(ph, false); return; }
+  const startPlayback = () => {
+    if (!autoplay || tok !== V.token || v.hidden) return;
+    v.play().catch(err => {
+      if (err.name !== 'NotAllowedError' || tok !== V.token || v.hidden) return;
+      v.muted = true;
+      v.play().catch(() => {});
+    });
+  };
+  v.onloadedmetadata = startAt ? () => {
+    if (tok !== V.token) return;
+    v.onloadedmetadata = null;
+    v.currentTime = startAt;
+  } : null;
+  const setSource = src => {
+    if (tok !== V.token) return;
+    v.src = src;
+    startPlayback();
+  };
+  if (orig) { setSource(origUrl(ph, false)); return; }
   const url = `/vid/${encodeURIComponent(ph[0])}/eco/index.m3u8?v=${ph[4]}`;   // сжатый HLS, если «без сжатия» выключено
   V.vidPid = ph[0];
   // Сначала hls.js (через MediaSource): новый Chrome на Android заявляет «родную»
@@ -2164,7 +2181,7 @@ async function playVideo(ph, tok, startAt) {
     const Hls = await loadHls();
     if (tok !== V.token) return;
     if (!Hls || !Hls.isSupported()) {
-      v.src = v.canPlayType('application/vnd.apple.mpegurl') ? url : origUrl(ph, false);
+      setSource(v.canPlayType('application/vnd.apple.mpegurl') ? url : origUrl(ph, false));
       return;
     }
     V.hls = new Hls({ enableWorker: false, maxBufferLength: 20, backBufferLength: 30 });
@@ -2172,10 +2189,11 @@ async function playVideo(ph, tok, startAt) {
       if (!d.fatal || tok !== V.token) return;
       // перекодированный поток не пошёл — показываем оригинал, чтобы видео всё равно открылось
       if (V.hls) { V.hls.destroy(); V.hls = null; }
-      v.src = origUrl(ph, false);
+      setSource(origUrl(ph, false));
     });
+    V.hls.on(Hls.Events.MANIFEST_PARSED, startPlayback);
     V.hls.loadSource(url); V.hls.attachMedia(v);
-  } catch (_) { v.src = origUrl(ph, false); }
+  } catch (_) { setSource(origUrl(ph, false)); }
 }
 
 $('v-origchk').addEventListener('change', (e) => {
@@ -2184,7 +2202,7 @@ $('v-origchk').addEventListener('change', (e) => {
   const v = $('v-video'), t = v.currentTime, playing = !v.paused;
   if (V.hls) { V.hls.destroy(); V.hls = null; }
   v.removeAttribute('src'); v.load();
-  playVideo(ph, V.token, t).then(() => { if (playing) v.play().catch(() => {}); });
+  playVideo(ph, ++V.token, t, playing);
 });
 
 function show(i) {
