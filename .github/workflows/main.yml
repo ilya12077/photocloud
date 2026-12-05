@@ -66,6 +66,15 @@ jobs:
         with:
           python-version: "${{ steps.server_python.outputs.version }}"
           allow-prereleases: true
+      - name: Install system FFmpeg and FFprobe for video tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          command -v ffmpeg
+          command -v ffprobe
+          ffmpeg -version
+          ffprobe -version
+
       - name: Check syntax and offline regression tests
         run: |
           python -m pip install -r app/requirements.txt
