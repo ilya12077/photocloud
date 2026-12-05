@@ -173,7 +173,7 @@ class OfflineTests(unittest.TestCase):
         from app.library import Library
         from datetime import timezone
         with tempfile.TemporaryDirectory() as tmp:
-            lib = Library(timezone.utc)
+            lib = Library(timezone.utc, db=SimpleNamespace(dates_load=lambda: {}, vthumb_keys=lambda _: set()))
             lib.snapshot = Path(tmp) / "index.json.gz"
             lib.snapshot.write_bytes(gzip.compress(json.dumps({
                 "v": 2, "at": 123.0, "skipped": 0,
