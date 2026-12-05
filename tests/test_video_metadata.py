@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 import tempfile
@@ -48,6 +49,27 @@ class VideoMetadataTests(unittest.TestCase):
 
 
 class MetadataRefreshTests(unittest.TestCase):
+    def test_v6_migration_preserves_cached_photo_details_and_capture_dates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "photocloud.db"
+            db = DB(path)
+            cases = [("still", "flower.jpg"), ("motion", "flower.MOV")]
+            for ident, name in cases:
+                db.run("INSERT INTO upload_catalogue VALUES(?,?,?,?,?)",
+                       (ident, "sha", json.dumps({"name": name}), 123.0, '{"width":640}'))
+                db.run("INSERT INTO upload_imports VALUES(?,?,?,?,?,?)",
+                       (ident, "sha", "folder/" + name, 5, 6, 7))
+                db.run("INSERT INTO upload_import_details VALUES(?,?,?,?)",
+                       (ident, "sha", 123.0, '{"width":640}'))
+            db.run("PRAGMA user_version=5")
+            db.con.close()
+            db = DB(path)
+            self.addCleanup(db.con.close)
+            for table in ("upload_catalogue", "upload_import_details"):
+                self.assertEqual(db.run(f"SELECT id,taken,info FROM {table} ORDER BY id"),
+                                 [("motion", 123.0, None), ("still", 123.0, '{"width":640}')])
+
+
     def test_empty_result_is_current_until_due_and_version_changes(self):
         with tempfile.TemporaryDirectory() as root:
             db = DB(Path(root) / "data.sqlite")

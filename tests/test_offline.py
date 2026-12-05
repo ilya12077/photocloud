@@ -111,12 +111,19 @@ class OfflineTests(unittest.TestCase):
         self.assertFalse(is_connection_error(PermissionError(errno.EACCES, "access denied")))
 
     def test_only_expected_receive_worker_disconnect_is_filtered(self):
-        from app.storage import _smb_disconnect_filter
+        from smbprotocol.exceptions import SMBConnectionClosed
+        from app.storage import _smb_disconnect_filter, is_connection_error
         def record(exc, msg="SMB receive worker died (outstanding=2)", name="smbprotocol.connection"):
             return logging.LogRecord(name, logging.ERROR, __file__, 1, msg, (),
                                      (type(exc), exc, None))
         self.assertFalse(_smb_disconnect_filter.filter(record(OSError(errno.EHOSTUNREACH, "No route to host"))))
         self.assertFalse(_smb_disconnect_filter.filter(record(ConnectionResetError())))
+        wrapped = SMBConnectionClosed("Connection timed out")
+        wrapped.__cause__ = TimeoutError(errno.ETIMEDOUT, "socket timed out")
+        self.assertTrue(is_connection_error(wrapped))
+        self.assertFalse(_smb_disconnect_filter.filter(record(wrapped)))
+        wrapped.__cause__ = RuntimeError("internal failure")
+        self.assertTrue(_smb_disconnect_filter.filter(record(wrapped)))
         self.assertTrue(_smb_disconnect_filter.filter(record(OSError(errno.EIO, "disk error"))))
         self.assertTrue(_smb_disconnect_filter.filter(record(RuntimeError("internal failure"))))
         self.assertTrue(_smb_disconnect_filter.filter(record(ConnectionResetError(), "unrelated error")))

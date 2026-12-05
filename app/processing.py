@@ -1,8 +1,9 @@
 """One coalescing worker for background media and integrity jobs.
 
-The lightweight directory index and interactive requests are independent.
+The lightweight directory index is independent. Heavy jobs yield to interactive requests.
 A job is queued once, even if several triggers request it concurrently.
 """
+import asyncio
 from collections import deque
 import logging
 import threading
@@ -25,6 +26,28 @@ class ProcessingQueue:
         self.jobs = {}
         self.active = None
         self.worker = None
+        self.foreground = 0
+
+    def begin_foreground(self):
+        with self.mu:
+            self.foreground += 1
+
+    def end_foreground(self):
+        with self.mu:
+            self.foreground -= 1
+            if not self.foreground:
+                self.mu.notify_all()
+
+    def checkpoint(self, stop=None):
+        """Wait between work units. A manual stop still takes effect during a pause."""
+        with self.mu:
+            while self.foreground and (stop is None or not stop.is_set()):
+                self.mu.wait(timeout=0.1 if stop is not None else None)
+            return stop is None or not stop.is_set()
+
+    async def async_checkpoint(self):
+        while self.foreground:
+            await asyncio.sleep(0.1)
 
     def submit(self, name, fn):
         with self.mu:
@@ -48,6 +71,8 @@ class ProcessingQueue:
                 if not self.pending:
                     self.worker = None
                     return
+                while self.foreground:
+                    self.mu.wait()
                 name, fn, job = self.pending.popleft()
                 self.active = name
             try:

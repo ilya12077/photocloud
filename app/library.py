@@ -231,6 +231,7 @@ class Library:
         self.snapshot: Path | None = None   # последний список файлов на диске; задаёт main
         self.before_publish = None    # validate confirmed upload transitions before exposing the new index
         self.on_built = None          # () -> None; после каждого сканирования
+        self.background_checkpoint = None
         self.background_submit = None  # optional shared queue; standalone library retains old behavior
         self.info_total = self.info_done = 0
         self.info_state = ""          # "" | running | stopped | done
@@ -532,6 +533,8 @@ class Library:
         failures = 0
 
         def one(p: Photo):
+            if self.background_checkpoint is not None:
+                self.background_checkpoint()
             return p, meta.read_taken(lambda: storage.open(p.rel), p.ext, p.size, self.tz)
 
         with ThreadPoolExecutor(self.meta_threads, thread_name_prefix="meta") as ex:
@@ -620,6 +623,8 @@ class Library:
         t0, failures, batch = time.time(), 0, []
 
         def one(p: Photo):
+            if self.background_checkpoint is not None and not self.background_checkpoint(self._info_stop):
+                return None
             if self._info_stop.is_set():
                 return None
             return p.cache_key(), json.dumps(reader(p), separators=(",", ":"))

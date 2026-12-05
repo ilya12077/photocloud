@@ -13,6 +13,8 @@ import threading
 import time
 from pathlib import Path
 
+from .storage import VIDEO_EXT
+
 log = logging.getLogger("photocloud.db")
 
 INFO_VERSION = 1  # increase when the details extractor changes
@@ -177,15 +179,31 @@ class DB:
                   AND info NOT LIKE '%"lat"%'""")
             self.con.execute("PRAGMA user_version = 5")
         if ver < 6:
-            cols = {r[1] for r in self.con.execute("PRAGMA table_info(info)")}
-            if "version" not in cols:
-                self.con.execute("ALTER TABLE info ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
-            if "checked" not in cols:
-                self.con.execute("ALTER TABLE info ADD COLUMN checked REAL NOT NULL DEFAULT 0")
-            # Old pending video details were deliberately empty. Preserve capture dates.
-            self.con.execute("UPDATE upload_catalogue SET info=NULL")
-            self.con.execute("UPDATE upload_import_details SET info=NULL")
-            self.con.execute("PRAGMA user_version = 6")
+            # Old pending video details were deliberately empty. Preserve capture dates
+            # and cached photo details, which may be the only copy accessible offline.
+            patterns = tuple("*" + ext for ext in sorted(VIDEO_EXT))
+            names = ("lower(json_extract(manifest, '$.name'))", "lower(upload_imports.destination)")
+            catalogue_match, import_match = (
+                " OR ".join(f"{name} GLOB ?" for _ in patterns) for name in names
+            )
+            self.con.execute("BEGIN")
+            try:
+                cols = {r[1] for r in self.con.execute("PRAGMA table_info(info)")}
+                if "version" not in cols:
+                    self.con.execute("ALTER TABLE info ADD COLUMN version INTEGER NOT NULL DEFAULT 0")
+                if "checked" not in cols:
+                    self.con.execute("ALTER TABLE info ADD COLUMN checked REAL NOT NULL DEFAULT 0")
+                self.con.execute(f"UPDATE upload_catalogue SET info=NULL WHERE {catalogue_match}", patterns)
+                self.con.execute(f"""UPDATE upload_import_details SET info=NULL WHERE EXISTS (
+                    SELECT 1 FROM upload_imports
+                    WHERE upload_imports.id = upload_import_details.id
+                      AND upload_imports.sha = upload_import_details.sha
+                      AND ({import_match}))""", patterns)
+                self.con.execute("PRAGMA user_version = 6")
+                self.con.execute("COMMIT")
+            except BaseException:
+                self.con.execute("ROLLBACK")
+                raise
 
     def run(self, sql: str, args=()):
         with self.mu:
@@ -516,9 +534,9 @@ class DB:
         self.run("INSERT OR REPLACE INTO upload_previews(id,sha,kind,data,digest) VALUES(?,?,?,?,?)",
                  (ident,sha,kind,data,hashlib.sha256(data).hexdigest()))
 
-    def audit_thumbnails(self, validate):
-        return (_audit_thumbnails(self.run, "vthumbs", ("key","fmt"), validate, skip_audio=True)
-                + _audit_thumbnails(self.run, "upload_previews", ("id","sha","kind"), validate))
+    def audit_thumbnails(self, validate, checkpoint=None):
+        return (_audit_thumbnails(self.run, "vthumbs", ("key","fmt"), validate, skip_audio=True, checkpoint=checkpoint)
+                + _audit_thumbnails(self.run, "upload_previews", ("id","sha","kind"), validate, checkpoint=checkpoint))
 
     def vthumb_keys(self, fmt: str) -> set[str]:
         return {k for (k,) in self.run("SELECT key FROM vthumbs WHERE fmt = ?", (fmt,))}
@@ -632,8 +650,8 @@ class ThumbStore:
         self._q("INSERT OR REPLACE INTO thumbs (key, kind, data, digest) VALUES (?, ?, ?, ?)",
                 (key, kind, data, hashlib.sha256(data).hexdigest()))
 
-    def audit_thumbnails(self, validate):
-        removed = _audit_thumbnails(self._q, "thumbs", ("key","kind"), validate)
+    def audit_thumbnails(self, validate, checkpoint=None):
+        removed = _audit_thumbnails(self._q, "thumbs", ("key","kind"), validate, checkpoint=checkpoint)
         if removed:
             self.fresh()
         return removed
@@ -690,7 +708,7 @@ class ThumbStore:
             self._stats = (0.0, ())
 
 
-def _audit_thumbnails(query, table, columns, validate, skip_audio=False):
+def _audit_thumbnails(query, table, columns, validate, skip_audio=False, checkpoint=None):
     """Check bounded batches and never overwrite a concurrent new entry."""
     names = ",".join(columns)
     marks = ",".join("?" for _ in columns)
@@ -698,6 +716,8 @@ def _audit_thumbnails(query, table, columns, validate, skip_audio=False):
     cursor = tuple("" for _ in columns)
     removed = 0
     while True:
+        if checkpoint is not None:
+            checkpoint()
         rows = query(f"SELECT {names},data,digest FROM {table} "
                      f"WHERE ({names})>({marks}) ORDER BY {names} LIMIT 64", cursor)
         if not rows:

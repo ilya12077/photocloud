@@ -85,6 +85,7 @@ pthumbs = ThumbStore(S.data_dir / "thumbs.db")      # эскизы фото 240/
 library = Library(S.tz, S.meta_threads, db)
 processing = ProcessingQueue()
 library.background_submit = processing.submit
+library.background_checkpoint = processing.checkpoint
 FFMPEG = video.find_ffmpeg(S.ffmpeg)
 TRANSCODE = bool(S.transcode and FFMPEG and transcode.has_x264(FFMPEG))
 transcoder = transcode.Transcoder(LRUBytes(S.transcode_cache_mb * 1024 * 1024), S.transcode_slots)
@@ -224,7 +225,12 @@ class Guard:
                     msg["headers"].append((b"x-server-time", str(int(time.time() * 1000)).encode()))
             await send(msg)
 
-        await self.app(scope, receive, _send)
+        try:
+            await self.app(scope, receive, _send)
+        finally:
+            # ASGI scope covers the whole streamed response, including disconnects.
+            if scope.pop("photocloud.foreground", False):
+                processing.end_foreground()
 
 
 @contextlib.asynccontextmanager
@@ -276,6 +282,15 @@ async def require_user(request: Request) -> Session:
     if role is None:                 # пользователя удалили — сессия больше не действует
         sessions.delete(token)
         raise HTTPException(401, "auth")
+    path = request.scope["path"]
+    interactive = (path == "/api/library" or path.startswith(
+        ("/img/", "/vid/", "/api/info/", "/api/download/zip/")))
+    if role == "admin" and path.startswith("/api/upload/"):
+        interactive = path.rsplit("/", 1)[-1] in {"check", "start", "chunk", "finish", "thumb", "media"}
+    if (interactive and request.headers.get("x-poll") != "1"
+            and not request.scope.get("photocloud.foreground")):
+        processing.begin_foreground()
+        request.scope["photocloud.foreground"] = True
     s.role = role  # type: ignore[attr-defined]
     s.sid = sessions.sid(token)  # type: ignore[attr-defined]
     return s
@@ -2265,7 +2280,9 @@ def _queue_upload_previews(items):
 
 async def _warm_upload_previews():
     # Только один фоновый потребитель; запросы галереи могут присоединяться.
-    for ident in list(_upload_warm_queue):
+    while _upload_warm_queue:
+        await processing.async_checkpoint()
+        ident = next(iter(_upload_warm_queue))
         _upload_warm_queue.pop(ident, None)
         item = await run_in_threadpool(pending_catalogue.get, ident)
         if not item:
@@ -2274,6 +2291,7 @@ async def _warm_upload_previews():
         key = ident + ":" + item["sha"]
         scan = library.built_at
         for variant in ("t", "s"):
+            await processing.async_checkpoint()
             _, _, kind = _pending_variant(variant)
             previous = await run_in_threadpool(db.thumbnail_failures, "upload", kind)
             if not _failure_due(previous.get(key), scan, time.time(), S.index_ttl):
@@ -2287,6 +2305,7 @@ async def _warm_upload_previews():
                     await run_in_threadpool(db.thumbnail_failed, "upload", key, kind, scan, "decode")
             except Exception:
                 log.debug("фоновый эскиз %s пока недоступен", ident)
+        await processing.async_checkpoint()
         try:
             await _pending_details(ident)
         except Exception:
@@ -2943,7 +2962,7 @@ def _pthumbs_run() -> None:
              cached, len(photos), len(todo), deferred)
     t0 = time.time()
     for p in todo:
-        if PT.stop.is_set():
+        if not processing.checkpoint(PT.stop):
             PT.state = "stopped"
             break
         k = p.cache_key()
@@ -3040,7 +3059,7 @@ def _vthumbs_run() -> None:
              cached, len(photos), audio, len(todo), deferred)
     t0 = time.time()
     for p in todo:
-        if VT.stop.is_set():
+        if not processing.checkpoint(VT.stop):
             VT.state = "stopped"
             break
         try:
@@ -3289,12 +3308,14 @@ def _hash_read(p, stop) -> str | None:
     h = hashlib.sha256()
     total = 0
     try:
+        if not processing.checkpoint(stop):
+            return None
         before = storage.file_stamp(p.rel)
         if before is None or (before[0], int(before[1])) != (p.size, int(p.mtime)):
             raise ValueError("файл изменился до расчёта хеша")
         with storage.open(p.rel) as f:
             while True:
-                if stop.is_set():
+                if not processing.checkpoint(stop):
                     return None
                 b = f.read(HASH_READ)
                 if not b:
@@ -3426,6 +3447,7 @@ def _damaged_check(force: bool = False) -> None:
     if hash_now:
         _dmg_checked = time.time()
     for d in items:
+        processing.checkpoint()
         p = _by_rel(d["path"])
         if p is None:
             _damaged_state(d["path"], "gone", "файла больше нет на сервере")
@@ -3532,7 +3554,8 @@ def _validate_cached_image(data, fmt):
 
 
 def _audit_saved_thumbnails():
-    removed = pthumbs.audit_thumbnails(_validate_cached_image) + db.audit_thumbnails(_validate_cached_image)
+    removed = pthumbs.audit_thumbnails(_validate_cached_image, processing.checkpoint)
+    removed += db.audit_thumbnails(_validate_cached_image, processing.checkpoint)
     db.kv_set("media_audit_last", time.time())
     if removed:
         thumb_cache.clear()

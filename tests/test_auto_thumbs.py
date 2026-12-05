@@ -113,3 +113,54 @@ class AutomaticThumbnailTests(unittest.TestCase):
         release.set()
         self.assertTrue(b.finished.wait(5))
         self.assertEqual(order,["first","second"])
+
+    def test_running_background_job_waits_for_all_foreground_requests(self):
+        queue = ProcessingQueue()
+        started, next_unit = threading.Event(), threading.Event()
+        completed = []
+
+        def job():
+            started.set()
+            next_unit.wait(2)
+            completed.append(queue.checkpoint())
+
+        pending = queue.submit("hashes", job)
+        self.assertTrue(started.wait(2))
+        queue.begin_foreground()
+        queue.begin_foreground()
+        try:
+            next_unit.set()
+            self.assertFalse(pending.finished.wait(0.15))
+        finally:
+            queue.end_foreground()
+        try:
+            self.assertFalse(pending.finished.wait(0.15))
+            queued = queue.submit("thumbnails", lambda: completed.append(True))
+            self.assertFalse(queued.finished.is_set())
+        finally:
+            queue.end_foreground()
+        self.assertTrue(pending.finished.wait(2))
+        self.assertTrue(queued.finished.wait(2))
+        self.assertEqual(completed, [True, True])
+
+    def test_paused_checkpoint_honours_stop(self):
+        queue = ProcessingQueue()
+        stop = threading.Event()
+        waiting, done = threading.Event(), threading.Event()
+        results = []
+
+        def checkpoint():
+            waiting.set()
+            results.append(queue.checkpoint(stop))
+            done.set()
+
+        queue.begin_foreground()
+        threading.Thread(target=checkpoint, daemon=True).start()
+        try:
+            self.assertTrue(waiting.wait(2))
+            self.assertFalse(done.wait(0.15))
+            stop.set()
+            self.assertTrue(done.wait(2))
+            self.assertEqual(results, [False])
+        finally:
+            queue.end_foreground()

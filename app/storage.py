@@ -15,6 +15,11 @@ import stat as statmod
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
+try:
+    from smbprotocol.exceptions import SMBConnectionClosed
+except ImportError:
+    SMBConnectionClosed = ()
+
 log = logging.getLogger("photocloud.storage")
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif"}
@@ -44,6 +49,12 @@ def _is_socket_disconnect(e: BaseException) -> bool:
             or isinstance(e, OSError) and e.errno in _NETWORK_ERRNO)
 
 
+def _expected_disconnect(e: BaseException) -> bool:
+    if isinstance(e, SMBConnectionClosed):
+        return e.__cause__ is None or _is_socket_disconnect(e.__cause__)
+    return _is_socket_disconnect(e)
+
+
 class _ExpectedSMBDisconnect(logging.Filter):
     """Поток smbprotocol логирует отключение ПК с traceback; приложение обрабатывает его само."""
 
@@ -51,7 +62,7 @@ class _ExpectedSMBDisconnect(logging.Filter):
         exc = record.exc_info[1] if record.exc_info else None
         return not (record.name == "smbprotocol.connection"
                     and record.getMessage().startswith("SMB receive worker died")
-                    and exc is not None and _is_socket_disconnect(exc))
+                    and exc is not None and _expected_disconnect(exc))
 
 
 _smb_disconnect_filter = _ExpectedSMBDisconnect()
@@ -84,6 +95,7 @@ def _ntstatus(e: BaseException) -> int | None:
 def is_connection_error(e: BaseException) -> bool:
     """Разрыв связи или временная перегрузка SMB: не удаляем прежний индекс."""
     return (_is_socket_disconnect(e)
+            or isinstance(e, SMBConnectionClosed)
             or _is_credit_error(e)
             or _ntstatus(e) in _RECONNECT_NT
             or _ntstatus(e) == NT_REQUEST_NOT_ACCEPTED
