@@ -368,7 +368,7 @@ class Library:
         if self.snapshot is None:
             return
         try:
-            data = json.dumps({"v": 2, "at": self.attempted_at, "skipped": self.skipped, "files": [[p.rel, p.size, p.mtime] for p in photos]},
+            data = json.dumps({"v": 2, "at": self.built_at, "skipped": self.skipped, "files": [[p.rel, p.size, p.mtime] for p in photos]},
                               ensure_ascii=False, separators=(",", ":")).encode()
             tmp = self.snapshot.with_name(self.snapshot.name + ".tmp")
             tmp.write_bytes(gzip.compress(data, 6))
@@ -471,8 +471,8 @@ class Library:
     def _build(self, storage, on_error) -> None:
         from .storage import is_connection_error
         prev_state = self.state
+        prev_meta = self.meta_total, self.meta_done
         self.state, self.progress = "building", 0
-        self.meta_total = self.meta_done = 0
         t0 = self.attempted_at = time.time()
         try:
             photos, folder_list = self._scan(storage.walk())
@@ -480,23 +480,30 @@ class Library:
                 self.before_publish(photos)
             self._publish(photos, folder_list)
             self.skipped = getattr(storage, "skipped", 0)
+            self.built_at = t0
             self._save_snapshot(photos)
-            self.built_at, self.state, self.error = t0, "ready", ""
+            self.state, self.error = "ready", ""
+            self.meta_total = self.meta_done = 0
             self.retry_at = 0.0
             log.info("индекс: %d файлов, %d папок за %.1fс, живых фото: %d", len(photos), len(folder_list),
                      time.time() - t0, sum(1 for p in photos if p.live and not p.video))
         except Exception as e:  # noqa: BLE001
+            # Не выдаём частичный прогресс неудачного обхода за размер последнего индекса.
+            self.progress = len(self.by_id)
+            self.meta_total, self.meta_done = prev_meta
             if is_connection_error(e):
                 # ПК уснул/выключился во время обхода. Сохраняем прежний индекс,
                 # не шлём ложную тревогу об ошибке и пробуем снова позднее.
-                log.info("индексация отложена: временный обрыв SMB (%s)", type(e).__name__)
+                if not self.retry_at:
+                    log.info("индексация отложена: компьютер недоступен (%s); сохранённый индекс: %d файлов",
+                             type(e).__name__, len(self.by_id))
                 self.error = ""
-                self.state = "ready" if self.by_id else "empty"
+                self.state = "ready" if prev_state == "ready" or self.by_id else "empty"
                 self.retry_at = time.time() + 30
             else:
                 log.exception("ошибка индексации")
                 self.error = type(e).__name__
-                self.state = "ready" if prev_state == "ready" and self.by_id else "error"
+                self.state = "ready" if prev_state == "ready" or self.by_id else "error"
                 self.retry_at = 0.0
                 if on_error:
                     on_error(self.error)

@@ -958,7 +958,7 @@ async function poll(delay) {
   } else if (s.pc === 'waking') {
     banner(`Компьютер просыпается… (ещё до ${s.wake_left} с)`); next = 2000;
   } else if (ix.state === 'building') {
-    banner(ix.count ? `Обновляю список… (${ix.progress})` : `Сканирую папки… найдено ${ix.progress}`); next = 1500;
+    banner(ix.v ? `Обновляю список… сохранённый индекс: ${ix.count.toLocaleString('ru')}` : `Сканирую папки… найдено ${ix.progress}`); next = 1500;
   } else if (ix.state === 'error') {
     // пересканировать может только админ; остальным — просто сообщение (сервер повторит сам)
     const admin = st.me && st.me.role === 'admin';

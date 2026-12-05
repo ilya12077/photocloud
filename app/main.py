@@ -815,7 +815,7 @@ async def on_pc(fn, *a, timeout: float = 60):
         return await asyncio.wait_for(fut, timeout)
     except asyncio.TimeoutError:
         PC.suspect()
-        log.warning("запрос к компьютеру не завершился за %d с", timeout)
+        log.info("запрос к компьютеру не завершился за %d с", timeout)
         if hasattr(storage, "reset"):
             threading.Thread(target=storage.reset, name="smb-reset", daemon=True).start()
         raise ConnectionError("PC timeout") from None
@@ -927,7 +927,8 @@ async def status(hidden: int = 0, starred: int = 0, s: Session = Depends(require
         "pc": pc,
         "wake_left": max(0, int(S.wake_timeout - (time.time() - PC.wake_at))) if pc == "waking" else 0,
         "wake_failed": pc == "down" and bool(PC.wake_at),
-        "index": {"state": library.state, "count": view.count, "progress": library.progress,
+        "index": {"state": library.state, "count": view.count,
+                  "progress": library.progress if pc == "up" else view.count,
                   "built_at": int(library.built_at), "v": view.version,
                   "info": [library.info_done, library.info_total, library.info_state],
                   "meta": [library.meta_done, library.meta_total]},

@@ -5,7 +5,11 @@ full production config, authentication and SMB stack on a CI runner.
 """
 import ast
 import asyncio
+import errno
+import gzip
+import json
 import logging
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import time
@@ -99,6 +103,81 @@ class OfflineTests(unittest.TestCase):
         self.assertTrue(is_connection_error(NetworkNameDeleted("PC sleeping")))
         self.assertTrue(is_connection_error(SMBNoCredits()))
         self.assertFalse(is_connection_error(ValueError("invalid data")))
+
+    def test_host_unreachable_is_transient_but_disk_error_is_not(self):
+        from app.storage import is_connection_error
+        self.assertTrue(is_connection_error(OSError(errno.EHOSTUNREACH, "No route to host")))
+        self.assertFalse(is_connection_error(OSError(errno.EIO, "disk error")))
+        self.assertFalse(is_connection_error(PermissionError(errno.EACCES, "access denied")))
+
+    def test_only_expected_receive_worker_disconnect_is_filtered(self):
+        from app.storage import _smb_disconnect_filter
+        def record(exc, msg="SMB receive worker died (outstanding=2)", name="smbprotocol.connection"):
+            return logging.LogRecord(name, logging.ERROR, __file__, 1, msg, (),
+                                     (type(exc), exc, None))
+        self.assertFalse(_smb_disconnect_filter.filter(record(OSError(errno.EHOSTUNREACH, "No route to host"))))
+        self.assertFalse(_smb_disconnect_filter.filter(record(ConnectionResetError())))
+        self.assertTrue(_smb_disconnect_filter.filter(record(OSError(errno.EIO, "disk error"))))
+        self.assertTrue(_smb_disconnect_filter.filter(record(RuntimeError("internal failure"))))
+        self.assertTrue(_smb_disconnect_filter.filter(record(ConnectionResetError(), "unrelated error")))
+        self.assertTrue(_smb_disconnect_filter.filter(record(ConnectionResetError(), name="photocloud")))
+
+    def test_host_unreachable_preserves_index_progress_snapshot_and_recovers(self):
+        class Lost:
+            def walk(self):
+                yield ("partial.jpg", 100, 1)
+                raise OSError(errno.EHOSTUNREACH, "No route to host")
+
+        class Restored:
+            def walk(self):
+                yield ("new.jpg", 200, 2)
+
+        old = object()
+        snapshot_writes = []
+        alerts = []
+        def scan(entries):
+            result = [SimpleNamespace(rel=p[0], size=p[1], mtime=p[2], live=False, video=False)
+                      for p in entries]
+            return result, [""]
+        def publish(photos, folders):
+            lib.by_id = {p.rel: p for p in photos}
+        # Use the actual build function; only filesystem and post-build tasks are mocked.
+        lib = SimpleNamespace(state="ready", progress=1, meta_total=5, meta_done=3,
+                              attempted_at=0, built_at=123.0, retry_at=0, error="",
+                              by_id={"old": old}, _scan=scan, _publish=publish,
+                              before_publish=None, _save_snapshot=lambda photos: snapshot_writes.append(lib.built_at),
+                              background_submit=object(), _after=lambda *args: None,
+                              skipped=0)
+        fn = production_function("app/library.py", "_build", owner="Library",
+                                 globals_={"__package__": "app", "time": time,
+                                           "log": logging.getLogger("test.offline")})
+        with self.assertLogs("test.offline", level="INFO") as messages:
+            fn(lib, Lost(), alerts.append)
+        self.assertTrue(all("ERROR" not in msg for msg in messages.output))
+        self.assertIn("сохранённый индекс: 1 файлов", messages.output[0])
+        self.assertEqual(lib.state, "ready")
+        self.assertEqual(lib.progress, 1)
+        self.assertEqual((lib.meta_total, lib.meta_done), (5, 3))
+        self.assertEqual(lib.built_at, 123.0)
+        self.assertIs(lib.by_id["old"], old)
+        self.assertEqual(snapshot_writes, [])
+        self.assertEqual(alerts, [])
+        fn(lib, Restored(), alerts.append)
+        self.assertEqual(set(lib.by_id), {"new.jpg"})
+        self.assertEqual(lib.state, "ready")
+        self.assertEqual(lib.retry_at, 0)
+        self.assertEqual(snapshot_writes, [lib.built_at])
+        self.assertGreater(lib.built_at, 123.0)
+
+    def test_snapshot_uses_last_success_timestamp_not_failed_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot = Path(tmp) / "index.json.gz"
+            lib = SimpleNamespace(snapshot=snapshot, built_at=123.0, attempted_at=456.0, skipped=0)
+            fn = production_function("app/library.py", "_save_snapshot", owner="Library",
+                                     globals_={"json": json, "gzip": gzip, "os": __import__("os"),
+                                               "log": logging.getLogger("test.offline")})
+            fn(lib, [SimpleNamespace(rel="old.jpg", size=100, mtime=1)])
+            self.assertEqual(json.loads(gzip.decompress(snapshot.read_bytes()))["at"], 123.0)
 
     def test_smb_credit_shortage_retries_without_resetting_connection(self):
         from app import storage

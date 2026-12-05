@@ -32,6 +32,29 @@ Item = tuple[str, int, float]
 
 
 _FATAL_ERRNO = {errno.ENOENT, errno.EACCES, errno.EPERM, errno.ENOTDIR, errno.EISDIR}
+# OSError(EHOSTUNREACH), например, не является подклассом ConnectionError.
+_NETWORK_ERRNO = {getattr(errno, name) for name in (
+    "EHOSTUNREACH", "EHOSTDOWN", "ENETUNREACH", "ENETDOWN", "ENETRESET",
+    "ECONNRESET", "ECONNABORTED", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ENOTCONN",
+) if hasattr(errno, name)}
+
+
+def _is_socket_disconnect(e: BaseException) -> bool:
+    return (isinstance(e, (ConnectionError, TimeoutError))
+            or isinstance(e, OSError) and e.errno in _NETWORK_ERRNO)
+
+
+class _ExpectedSMBDisconnect(logging.Filter):
+    """Поток smbprotocol логирует отключение ПК с traceback; приложение обрабатывает его само."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        exc = record.exc_info[1] if record.exc_info else None
+        return not (record.name == "smbprotocol.connection"
+                    and record.getMessage().startswith("SMB receive worker died")
+                    and exc is not None and _is_socket_disconnect(exc))
+
+
+_smb_disconnect_filter = _ExpectedSMBDisconnect()
 
 
 # NtStatus, при которых соединение/сессия действительно умерли — тогда переподключаемся
@@ -60,7 +83,7 @@ def _ntstatus(e: BaseException) -> int | None:
 
 def is_connection_error(e: BaseException) -> bool:
     """Разрыв связи или временная перегрузка SMB: не удаляем прежний индекс."""
-    return (isinstance(e, (ConnectionError, TimeoutError))
+    return (_is_socket_disconnect(e)
             or _is_credit_error(e)
             or _ntstatus(e) in _RECONNECT_NT
             or _ntstatus(e) == NT_REQUEST_NOT_ACCEPTED
@@ -326,6 +349,7 @@ class SMBStorage:
     def __init__(self, s):
         import smbclient  # noqa: импорт здесь, чтобы локальный режим не требовал библиотеку
         self._smb = smbclient
+        logging.getLogger("smbprotocol.connection").addFilter(_smb_disconnect_filter)
         self.host, self.port = s.smb_host, s.smb_port
         self.base = f"\\\\{s.smb_host}\\{s.smb_share}"
         if s.smb_subdir:
