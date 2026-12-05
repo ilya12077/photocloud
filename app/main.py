@@ -2013,8 +2013,10 @@ async def upload_start(request: Request, s: Session = Depends(require_admin)):
                                        data.get("folder", ""), decision["size"], data.get("mtime", time.time()))
     except (ValueError, FileExistsError) as e:
         raise HTTPException(400, str(e)) from None
-    except (OSError, ConnectionError, TimeoutError) as e:
-        raise HTTPException(503, f"ПК недоступен: {e}") from None
+    except Exception as e:
+        if not (isinstance(e, OSError) or is_connection_error(e)):
+            raise
+        raise HTTPException(503, "Не удалось открыть файл на ПК. Повторите загрузку.") from None
     audit("upload_start", s.user, ip_of(request), item["id"])
     return no_store(JSONResponse(item))
 
@@ -2042,9 +2044,11 @@ async def upload_chunk(request: Request, ident: str, s: Session = Depends(requir
                                           int(offset_str), bytes(data))
     except ValueError as e:
         raise HTTPException(409, str(e)) from None
-    except (OSError, ConnectionError, TimeoutError) as e:
+    except Exception as e:
+        if not (isinstance(e, OSError) or is_connection_error(e)):
+            raise
         await run_in_threadpool(upload_queue.cancel, ident, s.user)
-        raise HTTPException(503, f"Связь с ПК прервана: {e}") from None
+        raise HTTPException(503, "Не удалось записать блок на ПК. Повторите загрузку.") from None
     return no_store(JSONResponse({"offset": offset}))
 
 
@@ -2056,9 +2060,13 @@ async def upload_finish(ident: str, request: Request, s: Session = Depends(requi
     try:
         # Результат 200 только после записи и проверки файла на самом ПК.
         item = await on_pc(upload_queue.finish, ident, s.user, timeout=3600)
-    except (ValueError, OSError, ConnectionError, TimeoutError) as e:
+    except Exception as e:
+        temporary = is_connection_error(e)
+        if not (temporary or isinstance(e, (ValueError, OSError))):
+            raise
         await run_in_threadpool(upload_queue.cancel, ident, s.user)
-        raise HTTPException(409, f"Не удалось закончить передачу на ПК: {e}") from None
+        raise HTTPException(503 if temporary else 409,
+                            "Не удалось закончить передачу на ПК. Повторите загрузку.") from None
     await run_in_threadpool(pending_catalogue.remember, [item])
     _queue_upload_previews([item])
     audit("upload_finished", s.user, ip_of(request), f"{item['name']} -> {item['folder']}")

@@ -179,6 +179,31 @@ class DirectUploadTests(unittest.TestCase):
         self.assertIn("Depends(require_pc)", ast.get_source_segment(source, fn))
         self.assertIn("upload_queue.discard", ast.get_source_segment(source, fn))
 
+    def test_smb_upload_retries_start_but_does_not_replay_failed_write(self):
+        from unittest.mock import Mock, patch
+        from app import storage
+        from test_offline import SMBNoCredits
+
+        writer = storage.RestoreWriter.__new__(storage.RestoreWriter)
+        writer.local, writer.enabled = False, True
+        writer.root = r"\\host\Restored"
+        writer.host, writer._kw = "host", {}
+        writer._smb = Mock()
+        stream = writer._smb.open_file.return_value
+        writer._smb.mkdir.side_effect = [SMBNoCredits(), None, None, None]
+        writer._smb.open_file.side_effect = [SMBNoCredits(), stream]
+        stream.write.side_effect = SMBNoCredits()
+        writer._smb.remove.side_effect = RuntimeError("cleanup failed")
+        queue = UploadQueue(writer)
+        with patch.object(storage, "_gate", storage._Gate(6, 4)), patch.object(storage.time, "sleep"):
+            item = queue.start("admin", "photo.jpg", "", 4, 1700000000)
+            self.assertEqual(writer._smb.mkdir.call_count, 4)
+            self.assertEqual(writer._smb.open_file.call_count, 2)
+            with self.assertRaises(SMBNoCredits):
+                queue.chunk(item["id"], "admin", 0, b"data")
+            stream.write.assert_called_once_with(b"data")
+            self.assertFalse(queue.active)
+
     def test_offline_writer_rejects_upload_before_bytes(self):
         self.writer.enabled = False
         with self.assertRaises(ConnectionError):

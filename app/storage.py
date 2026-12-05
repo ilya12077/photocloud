@@ -289,9 +289,10 @@ GATE_WAIT = 30                          # дольше не ждём свобо�
 HANG_AFTER = 40                         # сетевая операция дольше — считаем, что SMB завис
 
 
-def _gated(fn, *a, **kw):
+def _gated(fn, *a, retry_credits=True, **kw):
     bg = _background()
-    for attempt in range(SMB_CREDIT_RETRIES):
+    attempts = SMB_CREDIT_RETRIES if retry_credits else 1
+    for attempt in range(attempts):
         if not _gate.acquire(bg, GATE_WAIT * (4 if bg else 1)):
             raise GateBusy("SMB: все слоты заняты")
         key = id(threading.current_thread()) ^ int(time.monotonic() * 1e6)
@@ -307,7 +308,7 @@ def _gated(fn, *a, **kw):
             _gate.credit_shortage()
             if attempt == 0:
                 log.warning("SMB: закончились credits — временно снижаю параллелизм")
-            if attempt == SMB_CREDIT_RETRIES - 1:
+            if attempt == attempts - 1:
                 raise
         finally:
             with _active_mu:
@@ -658,9 +659,9 @@ class RestoreWriter:
             if name is not None:
                 path += "\\" + name
             try:
-                smb.mkdir(path, **kw)
+                _gated(smb.mkdir, path, **kw)
             except OSError:
-                smb.stat(path, **kw)               # уже есть — дальше; нет и не создаётся — ошибка
+                _gated(smb.stat, path, **kw)               # уже есть — дальше; нет и не создаётся — ошибка
     def _sha_smb(self, path: str) -> str:
         import hashlib
         h = hashlib.sha256()

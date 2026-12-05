@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -15,7 +16,9 @@ import threading
 import time
 from pathlib import Path
 
-from .storage import MEDIA_EXT, _ntstatus, is_missing
+from .storage import MEDIA_EXT, _gated, _ntstatus, is_missing
+
+log = logging.getLogger("photocloud.uploads")
 
 UPLOAD_PREFIX = "PhotoCloud-Uploads"
 CHUNK_MAX = 4 * 1024 * 1024
@@ -147,9 +150,9 @@ class UploadQueue:
                 stream = open(tmp, "xb")
             else:
                 smb, kw = self.writer._smb, self.writer._kw
-                smb.register_session(self.writer.host, **kw)
+                _gated(smb.register_session, self.writer.host, **kw)
                 self.writer._mkdirs(self.writer.root, [UPLOAD_PREFIX, ident])
-                stream = smb.open_file(tmp, mode="xb", **kw)
+                stream = _gated(smb.open_file, tmp, mode="xb", **kw)
             self.active[ident] = {
                 "user": user, "id": ident, "name": name, "folder": folder,
                 "size": size, "mtime": float(mtime), "offset": 0,
@@ -169,10 +172,18 @@ class UploadQueue:
             if offset != item["offset"] or offset + len(data) > item["size"]:
                 raise ValueError("неправильное смещение блока")
             try:
-                written = item["stream"].write(data)
+                stream = item["stream"]
+                if self.writer.local:
+                    written = stream.write(data)
+                else:
+                    # После ошибки часть блока уже могла попасть на ПК.
+                    written = _gated(stream.write, data, retry_credits=False)
                 if written is not None and written != len(data):
                     raise OSError("неполная запись на ПК")
-                item["stream"].flush()
+                if self.writer.local:
+                    stream.flush()
+                else:
+                    _gated(stream.flush, retry_credits=False)
                 item["shaobj"].update(data)
                 item["offset"] += len(data)
                 item["last_activity"] = time.monotonic()
@@ -187,14 +198,14 @@ class UploadQueue:
             return
         try:
             item["stream"].close()
-        except OSError:
-            pass
+        except Exception as exc:
+            log.debug("не удалось закрыть прерванную загрузку %s: %s", ident, type(exc).__name__)
         for path in (item["tmp"], item["target"] if item.get("promoted") else None):
             if path is not None:
                 try:
                     self._remove(path)
-                except OSError:
-                    pass
+                except Exception as exc:
+                    log.debug("не удалось очистить прерванную загрузку %s: %s", ident, type(exc).__name__)
 
     def cancel(self, ident, user):
         with self.mu:
