@@ -169,6 +169,23 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(snapshot_writes, [lib.built_at])
         self.assertGreater(lib.built_at, 123.0)
 
+    def test_snapshot_log_reports_same_counts_as_live_index(self):
+        from app.library import Library
+        from datetime import timezone
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Library(timezone.utc)
+            lib.snapshot = Path(tmp) / "index.json.gz"
+            lib.snapshot.write_bytes(gzip.compress(json.dumps({
+                "v": 2, "at": 123.0, "skipped": 0,
+                "files": [["folder/live.jpg", 100, 1], ["folder/live.mov", 100, 1],
+                          ["other/still.jpg", 100, 1]],
+            }).encode()))
+            with self.assertLogs("photocloud.library", level="INFO") as messages:
+                self.assertTrue(lib.load_snapshot())
+            self.assertIn("3 файлов, 3 папок, живых фото: 1", messages.output[-1])
+            self.assertEqual(len(lib.by_id), 3)
+            self.assertEqual(lib.built_at, 123.0)
+
     def test_snapshot_uses_last_success_timestamp_not_failed_attempt(self):
         with tempfile.TemporaryDirectory() as tmp:
             snapshot = Path(tmp) / "index.json.gz"

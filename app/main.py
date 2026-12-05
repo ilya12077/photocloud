@@ -2925,10 +2925,14 @@ def _pthumbs_run() -> None:
         PT.state = ""
         return
     photos = [p for p in library.by_id.values() if not p.video]
-    scan, failures, todo = _thumbnail_retry_plan("photo", kind, photos, have_s & have_t)
+    have = have_s & have_t
+    scan, failures, todo = _thumbnail_retry_plan("photo", kind, photos, have)
+    cached = sum(p.cache_key() in have for p in photos)
+    deferred = len(photos) - cached - len(todo)
     todo.sort(key=lambda p: p.date, reverse=True)
     PT.done, PT.total, PT.made, PT.failed, PT.state = 0, len(todo), 0, 0, "running"
-    log.info("эскизы фото: считаю %d", len(todo))
+    log.info("эскизы фото: сохранено для %d из %d фото, к обработке: %d, отложено: %d",
+             cached, len(photos), len(todo), deferred)
     t0 = time.time()
     for p in todo:
         if PT.stop.is_set():
@@ -2958,7 +2962,9 @@ def _pthumbs_run() -> None:
     else:
         PT.state = "done"
     pthumbs.fresh()
-    log.info("эскизы фото: готово %d из %d за %.0fс, не вышло %d", PT.made, PT.total, time.time() - t0, PT.failed)
+    if todo:
+        log.info("эскизы фото: готово %d из %d за %.0fс, не вышло %d",
+                 PT.made, PT.total, time.time() - t0, PT.failed)
 
 
 def _pt_running() -> bool:
@@ -3009,7 +3015,8 @@ class VT:
 def _vthumbs_run() -> None:
     fmt, box = S.image_format, S.thumb_small_size
     try:
-        have = db.vthumb_keys(fmt) | db.vthumb_keys("audio")
+        have_frames, have_audio = db.vthumb_keys(fmt), db.vthumb_keys("audio")
+        have = have_frames | have_audio
     except Exception as e:  # noqa: BLE001
         log.warning("эскизы видео: база недоступна (%s)", e)
         VT.state = ""
@@ -3018,7 +3025,11 @@ def _vthumbs_run() -> None:
     photos = [p for p in library.by_id.values() if p.video and not p.live]
     scan, failures, todo = _thumbnail_retry_plan("video", kind, photos, have)
     VT.done, VT.total, VT.made, VT.failed, VT.audio, VT.state = 0, len(todo), 0, 0, 0, "running"
-    log.info("эскизы видео: считаю %d", len(todo))
+    cached = sum(p.cache_key() in have_frames for p in photos)
+    audio = sum(p.cache_key() in have_audio and p.cache_key() not in have_frames for p in photos)
+    deferred = len(photos) - cached - audio - len(todo)
+    log.info("эскизы видео: сохранено для %d из %d видео, только звук: %d, к обработке: %d, отложено: %d",
+             cached, len(photos), audio, len(todo), deferred)
     t0 = time.time()
     for p in todo:
         if VT.stop.is_set():
@@ -3046,8 +3057,9 @@ def _vthumbs_run() -> None:
         VT.done += 1
     else:
         VT.state = "done"
-    log.info("эскизы видео: готово %d из %d за %.0fс, не вышло %d, только звук %d", VT.made, VT.total,
-             time.time() - t0, VT.failed, VT.audio)
+    if todo:
+        log.info("эскизы видео: готово %d из %d за %.0fс, не вышло %d, только звук %d", VT.made, VT.total,
+                 time.time() - t0, VT.failed, VT.audio)
 
 
 @app.post("/api/admin/vthumbs/start", dependencies=[Depends(require_csrf)])

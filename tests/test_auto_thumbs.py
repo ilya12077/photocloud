@@ -1,4 +1,6 @@
+import logging
 import tempfile
+import time
 import threading
 import unittest
 from pathlib import Path
@@ -11,6 +13,31 @@ from test_offline import production_function
 
 
 class AutomaticThumbnailTests(unittest.TestCase):
+    def test_no_new_thumbnails_logs_cached_counts_not_zero_progress(self):
+        def photo(key, video=False):
+            return SimpleNamespace(video=video, live=False, cache_key=lambda: key)
+        library = SimpleNamespace(by_id={
+            "p": photo("p"), "missing": photo("missing"),
+            "v": photo("v", True), "audio": photo("audio", True),
+        })
+        def retry_plan(scope, kind, photos, have):
+            return 1, {}, []
+        logger = logging.getLogger("test.thumbnail.counts")
+        pt, vt = SimpleNamespace(), SimpleNamespace()
+        scope = dict(library=library, PT=pt, VT=vt, log=logger, time=time,
+                     S=SimpleNamespace(image_format="webp", thumb_small_size=240, thumb_quality=72),
+                     _pkind=lambda k: k,
+                     pthumbs=SimpleNamespace(keys=lambda k: {"p"}, fresh=Mock()),
+                     db=SimpleNamespace(vthumb_keys=lambda k: {"audio"} if k == "audio" else {"v"}),
+                     _thumbnail_retry_plan=retry_plan)
+        with self.assertLogs(logger, level="INFO") as messages:
+            production_function("app/main.py", "_pthumbs_run", globals_=scope)()
+            production_function("app/main.py", "_vthumbs_run", globals_=scope)()
+        self.assertEqual(len(messages.output), 2)
+        self.assertIn("сохранено для 1 из 2 фото, к обработке: 0, отложено: 1", messages.output[0])
+        self.assertIn("сохранено для 1 из 2 видео, только звук: 1, к обработке: 0, отложено: 0", messages.output[1])
+        self.assertEqual((pt.state, vt.state), ("done", "done"))
+
     def test_runs_once_per_index_unless_connection_failed(self):
         def job():
             return SimpleNamespace(thread=None,stop=Mock(),state="done")
