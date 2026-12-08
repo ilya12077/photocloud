@@ -2,6 +2,6 @@
 -c ../app/constraints.txt
 httpx==0.29.0
 pillow==13.0.0
-cryptography==50.0.2
+cryptography==51.0.1
 watchdog==7.1.1
 pystray==0.19.5
