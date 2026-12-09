@@ -257,7 +257,7 @@ class DirectUploadTests(unittest.TestCase):
 
         busy = SMBException("Request requires 1 credits but only 0 credits are available")
         smb = Mock()
-        queue = UploadQueue(SimpleNamespace(local=False, root="root", _smb=smb, _kw={}))
+        queue = UploadQueue(SimpleNamespace(local=False, root="root", _smb=smb, _kw={}, reconnect_uploads=Mock(return_value=False)))
         ident = "a" * 32
         item = {"id": ident, "state": "ready", "name": "photo.jpg", "size": 20,
                 "folder": "", "created": 1}
@@ -273,6 +273,9 @@ class DirectUploadTests(unittest.TestCase):
                     read()
                 self.assertEqual(queue.received, {ident: item})
                 self.assertEqual(queue.last_refresh, 0)
+            queue.writer.reconnect_uploads.return_value = True
+            smb.listdir.side_effect = [busy, busy, [ident]]
+            self.assertEqual(queue.pending_sizes(), {("", "photo.jpg"): 20})
 
     def test_already_received_and_active_uploads_count_as_duplicates(self):
         self.upload("Same.JPG", b"a" * 10, "Album")

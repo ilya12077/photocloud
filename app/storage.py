@@ -480,7 +480,15 @@ class SMBStorage:
                                 "Windows 10/11 допускает ~20 входящих SMB-сессий — закрой лишние "
                                 "подключения к шаре или перезагрузи ПК")
                 raise
-            if isinstance(e, GateBusy) or _not_connection_error(e) or _is_credit_error(e):
+            if _is_credit_error(e):
+                with self._reset_mu:
+                    if time.time() - self._reset_at < 60:
+                        raise
+                    log.warning("SMB: повторное чтение архива после исчерпания credits — переподключение")
+                    self._reset_now()
+                self._session()
+                return fn()
+            if isinstance(e, GateBusy) or _not_connection_error(e):
                 raise
             # При NETWORK_NAME_DELETED прежний tree/session handle невалиден.
             # Если соединение недавно сбрасывали, не повторяем запрос по тому же
@@ -581,6 +589,26 @@ class RestoreWriter:
             self._kw = dict(username=s.smb_restore_user, password=s.smb_restore_password, port=s.smb_port,
                             encrypt=s.smb_encrypt, connection_timeout=10, connection_cache={})
         self._mu = threading.Lock()
+        self._last_credit_reset = float("-inf")
+
+    def reconnect_uploads(self):
+        """Called under the upload queue lock, with no active uploads."""
+        if self.local or not self._mu.acquire(blocking=False):
+            return False
+        try:
+            now = time.monotonic()
+            cache = self._kw["connection_cache"]
+            if not cache or now - self._last_credit_reset < 60:
+                return False
+            self._last_credit_reset = now
+            for key in list(cache):
+                conn = cache.pop(key, None)
+                if conn is not None:
+                    conn.disconnect(close=False)
+            log.warning("SMB: исчерпаны повторы чтения Restored — переподключение")
+            return True
+        finally:
+            self._mu.release()
 
     # пути
     def _parts(self, rel: str) -> list[str]:

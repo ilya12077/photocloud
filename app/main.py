@@ -2005,6 +2005,7 @@ async def upload_check(request: Request, _: Session = Depends(require_admin)):
     except Exception as exc:
         if not (isinstance(exc, OSError) or is_connection_error(exc)):
             raise
+        log.warning("проверка дубликатов: %s", exc.__cause__ or exc)
         raise HTTPException(503, "Не удалось проверить файлы на ПК. Повторите проверку чуть позже.") from None
     return no_store(JSONResponse({"results": result, "total": len(result),
                                   "larger_count": sum(x["status"] == "larger" for x in result),
@@ -2036,6 +2037,7 @@ async def upload_start(request: Request, s: Session = Depends(require_admin)):
     except Exception as e:
         if not (isinstance(e, OSError) or is_connection_error(e)):
             raise
+        log.warning("начало загрузки: %s", e.__cause__ or e)
         raise HTTPException(503, "Не удалось открыть файл на ПК. Повторите загрузку.") from None
     audit("upload_start", s.user, ip_of(request), item["id"])
     return no_store(JSONResponse(item))

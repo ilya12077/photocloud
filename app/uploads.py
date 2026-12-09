@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from .storage import MEDIA_EXT, _gated, _ntstatus, is_connection_error, is_missing
+from .storage import MEDIA_EXT, _is_credit_error, _gated, _ntstatus, is_connection_error, is_missing
 
 log = logging.getLogger("photocloud.uploads")
 
@@ -303,6 +303,15 @@ class UploadQueue:
             return None
 
     def _list_received(self, strict=False):
+        try:
+            return self._scan_received(strict)
+        except ConnectionError as exc:
+            if (not exc.__cause__ or not _is_credit_error(exc.__cause__) or self.active
+                    or not self.writer.reconnect_uploads()):
+                raise
+            return self._scan_received(strict)
+
+    def _scan_received(self, strict):
         if self.writer.local:
             base = self.writer.storage.root / "Restored" / UPLOAD_PREFIX
             if not base.exists():
