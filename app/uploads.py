@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from .storage import MEDIA_EXT, _gated, _ntstatus, is_missing
+from .storage import MEDIA_EXT, _gated, _ntstatus, is_connection_error, is_missing
 
 log = logging.getLogger("photocloud.uploads")
 
@@ -69,6 +69,16 @@ def duplicate_status(size: int, existing: int | None) -> str:
     if existing is None:
         return "new"
     return "larger" if size > existing else "duplicate"
+
+
+def _smb_catalogue_read(fn, *args, **kwargs):
+    """Retry read-only catalogue operations through the same gate as archive reads."""
+    try:
+        return _gated(fn, *args, **kwargs)
+    except Exception as exc:
+        if isinstance(exc, OSError) or not is_connection_error(exc):
+            raise
+        raise ConnectionError("SMB: каталог загрузок временно недоступен") from exc
 
 
 class UploadQueue:
@@ -263,14 +273,17 @@ class UploadQueue:
                 self._abort_unlocked(ident)
                 raise
 
-    def _read_manifest(self, ident, strict=False):
+    def _read_manifest(self, ident):
         parent, _, _ = self._roots(ident, "x.jpg")
         path = parent / "manifest.json" if self.writer.local else parent + "\\manifest.json"
-        try:
+        def read():
             with self._open_source(path) as f:
-                raw = f.read(8193)
+                return f.read(8193)
+
+        try:
+            raw = read() if self.writer.local else _smb_catalogue_read(read)
         except OSError as exc:
-            if strict and not is_missing(exc):
+            if not is_missing(exc):
                 raise
             return None
         if len(raw) > 8192:
@@ -299,9 +312,9 @@ class UploadQueue:
             smb = self.writer._smb
             base = self.writer.root + "\\" + UPLOAD_PREFIX
             try:
-                names = smb.listdir(base, **self.writer._kw)
+                names = _smb_catalogue_read(smb.listdir, base, **self.writer._kw)
             except OSError as exc:
-                if strict and not is_missing(exc):
+                if not is_missing(exc):
                     raise
                 return []
         if strict and len(names) > UPLOAD_MAX:
@@ -309,7 +322,7 @@ class UploadQueue:
         result = []
         for ident in names[:UPLOAD_MAX]:
             if ID_PATTERN.fullmatch(ident):
-                item = self._read_manifest(ident, strict=strict)
+                item = self._read_manifest(ident)
                 if item:
                     if strict:
                         try:
@@ -345,9 +358,9 @@ class UploadQueue:
         else:
             smb, kw = self.writer._smb, self.writer._kw
             for path in (self.writer.root + "\\" + UPLOAD_PREFIX, parent):
-                if getattr(smb.stat(path, follow_symlinks=False, **kw), "st_file_attributes", 0) & 0x400:
+                if getattr(_smb_catalogue_read(smb.stat, path, follow_symlinks=False, **kw), "st_file_attributes", 0) & 0x400:
                     raise ValueError("путь загрузки изменился")
-            info = smb.stat(target, follow_symlinks=False, **kw)
+            info = _smb_catalogue_read(smb.stat, target, follow_symlinks=False, **kw)
         if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400
                 or info.st_size != item["size"] or abs(info.st_mtime - item["mtime"]) > 2):
             raise ValueError("файл загрузки изменился")

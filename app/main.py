@@ -1379,7 +1379,10 @@ async def pc_changes(request: Request, _: dict = Depends(require_pc)):
 async def pc_uploads(request: Request, _: dict = Depends(require_pc)):
     if request.query_params.get("protocol") != "2":
         raise HTTPException(409, "обновите клиент ПК перед переносом загрузок")
-    items = await _refresh_pending_catalogue()
+    try:
+        items = await _refresh_pending_catalogue()
+    except OSError:
+        raise HTTPException(503, "Каталог загрузок на ПК временно недоступен.") from None
     _queue_upload_previews(items)
     marks = await run_in_threadpool(pending_catalogue.marks)
     return no_store(JSONResponse({
@@ -1999,8 +2002,10 @@ async def upload_check(request: Request, _: Session = Depends(require_admin)):
 
     try:
         result = await run_in_threadpool(inspect)
-    except (OSError, ConnectionError, TimeoutError) as exc:
-        raise HTTPException(503, f"Не удалось проверить файлы на ПК: {exc}") from None
+    except Exception as exc:
+        if not (isinstance(exc, OSError) or is_connection_error(exc)):
+            raise
+        raise HTTPException(503, "Не удалось проверить файлы на ПК. Повторите проверку чуть позже.") from None
     return no_store(JSONResponse({"results": result, "total": len(result),
                                   "larger_count": sum(x["status"] == "larger" for x in result),
                                   "duplicate_count": sum(x["status"] == "duplicate" for x in result)}))

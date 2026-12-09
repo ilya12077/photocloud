@@ -251,6 +251,29 @@ class DirectUploadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             storage.file_size("../secrets.jpg")
 
+    def test_duplicate_check_retries_catalogue_reads_and_keeps_last_complete_list(self):
+        from unittest.mock import Mock, patch
+        from smbprotocol.exceptions import SMBException
+
+        busy = SMBException("Request requires 1 credits but only 0 credits are available")
+        smb = Mock()
+        queue = UploadQueue(SimpleNamespace(local=False, root="root", _smb=smb, _kw={}))
+        ident = "a" * 32
+        item = {"id": ident, "state": "ready", "name": "photo.jpg", "size": 20,
+                "folder": "", "created": 1}
+        with patch("app.storage.SMB_CREDIT_RETRIES", 2), patch("app.storage.time.sleep"), \
+                patch.object(queue, "_read_manifest", return_value=item):
+            smb.listdir.side_effect = [busy, [ident]]
+            self.assertEqual(queue.pending_sizes(), {("", "photo.jpg"): 20})
+            self.assertEqual(smb.listdir.call_count, 2)
+            queue.last_refresh = 0
+            smb.listdir.side_effect = busy
+            for read in (queue.pending_sizes, queue.verified_list):
+                with self.assertRaises(ConnectionError):
+                    read()
+                self.assertEqual(queue.received, {ident: item})
+                self.assertEqual(queue.last_refresh, 0)
+
     def test_already_received_and_active_uploads_count_as_duplicates(self):
         self.upload("Same.JPG", b"a" * 10, "Album")
         active = self.queue.start("admin", "same.jpg", "ALBUM", 30, 1700000000)
