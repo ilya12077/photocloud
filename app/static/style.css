@@ -282,6 +282,8 @@ tr.lvl-warning td { color: #b8860b; } tr.lvl-error td, tr.lvl-critical td { colo
   padding: 10px 16px; border-radius: 10px; font-size: 14px; margin: 0; box-shadow: 0 4px 16px #0004; }
 .toast.bad { background: var(--err); color: #fff; }
 @media (max-width: 640px) {
+  .adm #ov-config { table-layout: fixed; overflow-wrap: anywhere; }
+  .adm .card { min-width: 0; overflow-wrap: anywhere; }
   /* таблицы — карточками: каждая строка «подпись — значение», подписи берутся из шапки */
   table.list thead { display: none; }
   table.list tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--line); }
