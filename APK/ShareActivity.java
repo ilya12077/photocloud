@@ -34,6 +34,60 @@ public final class ShareActivity extends Activity {
         return url != null && url.startsWith(HOME);
     }
 
+    private boolean openProvider(Uri url) {
+        String endpoint = url.buildUpon().clearQuery().fragment(null).build().toString();
+        String provider;
+        if ("https://accounts.google.com/o/oauth2/v2/auth".equals(endpoint)) provider = "google";
+        else if ("https://oauth.yandex.ru/authorize".equals(endpoint)) provider = "yandex";
+        else return false;
+        String state = url.getQueryParameter("state");
+        if (state == null || !state.matches("[A-Za-z0-9_-]{43}")
+                || !(HOME + "auth/" + provider + "/callback").equals(url.getQueryParameter("redirect_uri"))) {
+            Toast.makeText(this, "Не удалось проверить адрес входа", Toast.LENGTH_LONG).show();
+            return true;
+        }
+        getSharedPreferences("login", MODE_PRIVATE).edit().putString("pending", provider + ":" + state).apply();
+        try { startActivity(new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE)); }
+        catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "Не удалось открыть браузер", Toast.LENGTH_LONG).show();
+        }
+        return true;
+    }
+
+    private String callbackUrl(Intent intent) {
+        Uri url = intent.getData();
+        if (!Intent.ACTION_VIEW.equals(intent.getAction()) || url == null
+                || !url.toString().startsWith(HOME + "android/return#")) return null;
+        String fragment = url.getEncodedFragment();
+        if (fragment == null || fragment.length() > 8192) return null;
+        Uri result = Uri.parse(HOME + fragment);
+        String provider;
+        if ("/google".equals(result.getEncodedPath())) provider = "google";
+        else if ("/yandex".equals(result.getEncodedPath())) provider = "yandex";
+        else return null;
+        SharedPreferences prefs = getSharedPreferences("login", MODE_PRIVATE);
+        String state = result.getQueryParameter("state");
+        if (state == null || !(provider + ":" + state).equals(prefs.getString("pending", ""))) return null;
+        prefs.edit().remove("pending").apply();
+        Uri.Builder target = Uri.parse(HOME + "auth/" + provider + "/callback").buildUpon();
+        for (String key : new String[]{"state", "code", "error"}) {
+            String value = result.getQueryParameter(key);
+            if (value != null) target.appendQueryParameter(key, value);
+        }
+        return target.build().toString();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            String url = callbackUrl(intent);
+            if (url != null && web != null) web.loadUrl(url);
+        } else {
+            setIntent(intent);
+            recreate();
+        }
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         Intent intent = getIntent();
@@ -204,6 +258,8 @@ public final class ShareActivity extends Activity {
         }
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                if (r.isForMainFrame() && !trusted(r.getUrl().toString())
+                        && openProvider(r.getUrl())) return true;
                 return !trusted(r.getUrl().toString());
             }
             @Override public void onPageFinished(WebView v,String url) {
@@ -243,7 +299,8 @@ public final class ShareActivity extends Activity {
                         requestPasskey(message.getData(), reply);
                 });
         }
-        web.loadUrl(HOME);
+        String callback = callbackUrl(getIntent());
+        web.loadUrl(callback == null ? HOME : callback);
     }
 
     @Override protected void onActivityResult(int request,int result,Intent data) {
