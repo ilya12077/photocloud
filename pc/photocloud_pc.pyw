@@ -1649,14 +1649,6 @@ class App:
         if not initial and all_ids - self._uploads_known:
             self.root.bell()
         self._uploads_known = all_ids
-        if initial and items:
-            # Отдельное уведомление при запуске, не повторяется раз в 30 секунд.
-            count = len(items)
-            self.root.after(700, lambda: messagebox.showinfo(
-                APP, f"Есть новые загруженные файлы: {count}.\n\n"
-                     "Файлы находятся в Restored и ещё не добавлены в галерею.\n"
-                     "Откройте вкладку «Загруженные» для переноса в галерею. "
-                     "Помеченные на удаление находятся во вкладке «Удаление → Из загрузок»."))
         n = len(self.upload_items)
         self.nb.tab(self.upload_tab, text=f"Загруженные ({n})" if n else "Загруженные")
         self.up_tree.delete(*self.up_tree.get_children())

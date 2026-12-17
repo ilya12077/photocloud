@@ -93,7 +93,7 @@ a { color: inherit; text-decoration: none; }
 .mhead span { color: var(--dim); font-weight: 400; margin-left: 6px; font-size: 13px; }
 /* Даты занимают только короткую полосу над снимками, а не место плитки. */
 .dhead { position: absolute; top: 0; height: 30px; display: flex; align-items: center;
-  min-width: 0; padding: 0 3px; font-size: 12px; font-weight: 600; color: var(--fg); }
+  min-width: 0; padding: 0 3px; font-size: 14.4px; font-weight: 600; color: var(--fg); }
 .dhead-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dhead .mcheck { flex-shrink: 0; }
 /* кружок «весь месяц» — только в режиме выбора, как у плиток */
