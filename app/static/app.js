@@ -96,7 +96,8 @@ function pkCred(c) {      // ответ устройства -> JSON для се
 $('lkey').hidden = !PK_OK;
 // Safari (iPhone) разрешает ключ только сразу после нажатия: если перед вызовом ключа ждать ответа
 // сервера, он отказывает. Поэтому вызов от сервера (challenge) готовим заранее, пока открыт вход.
-const PK = { login: null, at: 0, reg: null, cond: null, auto: false };
+const PK_WEBVIEW = /Android.*; wv\)/i.test(navigator.userAgent);
+const PK = { busy: false, login: null, at: 0, reg: null, cond: null, auto: false };
 // на этом устройстве уже входили по ключу (или создали его) — при входе предлагаем ключ сразу.
 // Значение — «Запомнить вход» с того раза: окно ключа появится раньше, чем успеешь нажать галочку.
 const PK_HAS = 'pc.pk';
@@ -109,7 +110,14 @@ function pkPrepOpts(opt) {
   for (const k of ['allowCredentials', 'excludeCredentials']) if (opt[k]) opt[k] = opt[k].map((c) => ({ ...c, id: b64u.dec(c.id) }));
   return opt;
 }
-async function pkLoginPrep(auto = true) {
+function pkLoginPrep(auto = true) {
+  if (PK_WEBVIEW && PK.pending) return PK.pending;
+  const task = pkFetchLogin(auto);
+  if (!PK_WEBVIEW) return task;
+  PK.pending = task.finally(() => { PK.pending = null; });
+  return PK.pending;
+}
+async function pkFetchLogin(auto) {
   pkStopCond();                // новый вызов от сервера — старый (в подсказке поля) уже не подойдёт
   PK.login = null;
   if (!PK_OK || $('login').hidden) return;
@@ -117,7 +125,7 @@ async function pkLoginPrep(auto = true) {
     const o = await api('/api/passkey/login/options', { method: 'POST', body: {}, allow401: true });
     if (o.ok) { PK.login = pkPrepOpts(await o.json()); PK.at = Date.now(); }
   } catch (_) {}
-  if (auto) pkAuto();
+  if (auto && !PK_WEBVIEW) pkAuto();
 }
 
 // Без нажатия: 1) ключ на устройстве есть — сразу окно ключа (раз за показ входа; Safari на
@@ -157,8 +165,13 @@ async function pkFinish(cred, remember) {
   finally { btn.disabled = false; }
 }
 const pkFresh = () => PK.login && Date.now() - PK.at < 4 * 60 * 1000;   // сервер помнит вызов 5 минут
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('login').hidden && !pkFresh()) pkLoginPrep(); });
+document.addEventListener('visibilitychange', () => { if (!PK.busy && !document.hidden && !$('login').hidden && !pkFresh()) pkLoginPrep(); });
 $('lkey').addEventListener('click', async () => {
+  if (PK.busy) return;
+  PK.busy = true;
+  try { await pkManualLogin(); } finally { PK.busy = false; $('lkey').disabled = false; }
+});
+async function pkManualLogin() {
   const btn = $('lkey'); $('lerr').textContent = '';
   if (!pkFresh()) {
     // вызов не готов (сеть) — получить и попросить нажать ещё раз: так Safari не откажет
@@ -167,16 +180,21 @@ $('lkey').addEventListener('click', async () => {
     if (/iPhone|iPad|Macintosh/.test(navigator.userAgent) && 'ontouchend' in document) { $('lerr').textContent = 'Нажми «Войти по ключу» ещё раз'; return; }
   }
   pkStopCond();                                                              // ключ в подсказке поля — убрать
+  btn.disabled = true;
   const opt = PK.login; PK.login = null;
   let cred;
   try { cred = await navigator.credentials.get({ publicKey: opt }); }        // первым делом — сразу после нажатия
   catch (e) {
     $('lerr').textContent = e && e.name === 'NotAllowedError' ? 'Вход по ключу отменён (или на этом устройстве нет ключа для сайта)'
       : 'Вход по ключу не удался' + (e && e.name ? ` (${e.name})` : '');
-    pkLoginPrep(); return;
+    if (PK_WEBVIEW && e?.name === 'NotReadableError') {
+      const detail = String(e.message || '').slice(0, 250);
+      $('lerr').textContent = 'Android не смог прочитать ключ (NotReadableError). ' + detail;
+    }
+    await pkLoginPrep(false); return;
   }
-  pkFinish(cred, $('lr').checked);
-});
+  await pkFinish(cred, $('lr').checked);
+}
 
 // предложение админа создать ключ на этом устройстве — после входа
 function pkOffer() {
