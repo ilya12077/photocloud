@@ -77,10 +77,9 @@ public final class SyncActivity extends Activity {
         title.setText("Синхронизация");title.setTextSize(23);panel.addView(title);
         LinearLayout tools=new LinearLayout(this);
         folders=button("Папки",v->pick());
-        scan=button("Сверить",v->startScan(false));
-        scan.setOnLongClickListener(v->{startScan(true);return true;});
+        scan=button("Сверить",v->manualScan(false));
+        scan.setOnLongClickListener(v->{manualScan(true);return true;});
         tools.addView(folders);tools.addView(scan);
-        tools.addView(button("Доступ",v->{if(!busy)permissions();}));
         panel.addView(tools);
         status=new TextView(this);status.setText("Проверяем вход…");panel.addView(status);
         list=new ListView(this);list.setAdapter(rows);
@@ -113,6 +112,10 @@ public final class SyncActivity extends Activity {
     private boolean hasAccess(){
         return Build.VERSION.SDK_INT<33?granted("READ_EXTERNAL_STORAGE"):
             granted("READ_MEDIA_IMAGES")||granted("READ_MEDIA_VIDEO")||granted("READ_MEDIA_VISUAL_USER_SELECTED");
+    }
+    private void manualScan(boolean force){
+        if(busy||closed||asking)return;
+        if(hasAccess())startScan(force);else permissions();
     }
     private void permissions(){
         List<String> names=new ArrayList<>();
