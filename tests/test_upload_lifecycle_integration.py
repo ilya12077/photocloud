@@ -200,7 +200,29 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         self.assertEqual(self.destination.read_bytes(), self.data)
 
 
+    def test_new_copy_changed_before_ack_preserves_source_and_journal(self):
+        # New files are hashed by the PC during copy and by the server on scan.
+        self.fault = "tamper_before_commit"
+        with self.assertRaisesRegex(ValueError, "файл в галерее изменился"):
+            self.resume()
+        self.assertEqual(self.source.read_bytes(), self.data)
+        self.assertEqual(len(self.journal()), 1)
+        self.assertEqual(self.cat.receipt(self.ident), "Album/photo.jpg")
+        self.restart_server()
+        self.restart_client()
+        self.fault = None
+        with self.assertRaises(ValueError):
+            self.resume()
+        self.assertEqual(self.source.read_bytes(), self.data)
+        self.destination.write_bytes(self.data)
+        self.resume()
+        self.assert_recovered()
+
     def test_server_hash_mismatch_preserves_source_and_no_receipt(self):
+        # An indexed original must pass server-side SHA verification before ACK.
+        self.destination.parent.mkdir()
+        self.destination.write_bytes(self.data)
+        self.assertIn("Album/photo.jpg", self.scan())
         self.fault = "tamper_before_commit"
         with self.assertRaises(self.client["ServerError"]):
             self.resume()
