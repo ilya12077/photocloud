@@ -774,22 +774,23 @@ public final class SyncActivity extends Activity {
                 (granted("ACCESS_MEDIA_LOCATION")?"":"\nGPS может быть скрыт Android."))
             .setPositiveButton("Загрузить",(d,i)->upload(batch)).setNegativeButton("Отмена",null).show();
     }
-    private String byteSize(long n){
+    static String byteSize(long n){
         if(n>=1000000000000L)return String.format(new Locale("ru"),"%.2f ТБ",n/1e12);
         if(n>=1000000000L)return String.format(new Locale("ru"),"%.2f ГБ",n/1e9);
         if(n>=1000000L)return String.format(new Locale("ru"),"%.1f МБ",n/1e6);
         if(n>=1000L)return String.format(new Locale("ru"),"%.1f КБ",n/1e3);
         return n+" Б";
     }
-    private String eta(double sec){
+    static String eta(double sec){
         if(sec<60)return Math.max(1,(long)Math.ceil(sec))+" с";
         if(sec<3600)return (long)Math.ceil(sec/60)+" мин";
         return (long)(sec/3600)+" ч "+(long)Math.ceil(sec%3600/60)+" мин";
     }
     private final class UploadProgress {
         long total,completed,lastRender;
+        int ordinal, count;
         final ArrayDeque<long[]> samples=new ArrayDeque<>();
-        UploadProgress(List<Photo> batch){for(Photo f:batch)total+=f.size;}
+        UploadProgress(List<Photo> batch){count=batch.size();for(Photo f:batch)total+=f.size;}
         void render(long current,String label,boolean checking,boolean force){
             long now=SystemClock.elapsedRealtime(),sent=completed+current;
             if(!checking){
@@ -808,8 +809,9 @@ public final class SyncActivity extends Activity {
             String stats="Передано "+byteSize(sent)+" из "+byteSize(total)+" · осталось "+byteSize(left)
                 +"\nСкорость "+bitrate+" · время до конца "+(checking?"проверка файла":speed>0?"≈ "+eta(left/speed):"вычисляется");
             String caption=(checking?"Проверка SHA-256 на ПК":"Передача файлов")+" · "+label;
+            String event=(checking?"verify:":"send:")+pct/10+":"+ordinal+":"+count+":"+sent+":"+total+":"+Math.round(speed);
             post(()->{
-                events.send((checking ? "verify:" : "send:") + pct/10);
+                events.send(event);
                 uploadBar.setProgress(pct);uploadStats.setText(stats);status.setText(caption);});
         }
         void skip(long bytes){total=Math.max(completed,total-bytes);}
@@ -896,7 +898,8 @@ public final class SyncActivity extends Activity {
                     // Consume completed confirmations without delaying transmission.
                     while(!pending.isEmpty()&&pending.peekFirst().result.isDone())
                         awaitVerification(pending.removeFirst());
-                    String label="файл "+(++n)+"/"+batch.size()+" · "+f.name;
+                    progress.ordinal=++n;
+                    String label="файл "+n+"/"+batch.size()+" · "+f.name;
                     if(serverHidden.contains(f.sha)||(!known.contains(f.sha)&&removed.contains(f.sha)&&!restoredDeletion(f.sha))){
                         String state=serverHidden.contains(f.sha)?SERVER_IGNORE:IGNORE;
                         skipped++;post(()->omitted++);progress.skip(f.size);progress.render(0,label,false,true);

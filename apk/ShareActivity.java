@@ -262,6 +262,12 @@ public final class ShareActivity extends Activity {
                     if (mainFrame && trusted(view.getUrl()) && message.getType() == 0)
                         events.send(message.getData());
                 });
+            WebViewCompat.addWebMessageListener(web, "PhotoCloudProgress",
+                Collections.singleton("https://photocloud.bestserverever.ru"),
+                (view, message, origin, mainFrame, reply) -> {
+                    if (mainFrame && trusted(view.getUrl()) && message.getType() == 0)
+                        events.send(message.getData());
+                });
             WebViewCompat.addWebMessageListener(web, "PhotoCloudApp",
                 Collections.singleton(HOME.substring(0, HOME.length()-1)),
                 (view, message, origin, mainFrame, reply) -> {
@@ -346,7 +352,11 @@ public final class ShareActivity extends Activity {
         private final String owner = java.util.UUID.randomUUID().toString();
 
         void send(String event) {
-            if (event == null || !event.matches("start|(send|verify):([0-9]{1,2}|100)|(stop|done):[0-9]{1,9}:[0-9]{1,9}:[0-9]{1,9}")) return;
+            if (event == null || !event.matches("start|(send|verify):([0-9]{1,2}|100)(:[0-9]{1,16}){0,5}|(stop|done):[0-9]{1,9}:[0-9]{1,9}:[0-9]{1,9}")) return;
+            if (event.startsWith("send:") || event.startsWith("verify:")) {
+                int length = event.split(":").length;
+                if (length != 2 && length != 7) return;
+            }
             boolean begin = event.equals("start");
             boolean end = event.startsWith("done:") || event.startsWith("stop:");
             if (!begin && !uploading) return;
@@ -372,6 +382,16 @@ public final class ShareActivity extends Activity {
     public static final class UploadService extends android.app.Service {
         private android.os.PowerManager.WakeLock lock;
         private String active;
+        private android.graphics.Bitmap logo;
+        private android.graphics.Bitmap logo() {
+            if (logo == null) {
+                logo = android.graphics.Bitmap.createBitmap(144,144,android.graphics.Bitmap.Config.ARGB_8888);
+                android.graphics.drawable.Drawable icon = getApplicationInfo().loadIcon(getPackageManager());
+                icon.setBounds(0,0,144,144);
+                icon.draw(new android.graphics.Canvas(logo));
+            }
+            return logo;
+        }
         private static final String CHANNEL = "uploads";
         @Override public android.os.IBinder onBind(Intent intent) { return null; }
         @Override public int onStartCommand(Intent intent, int flags, int id) {
@@ -390,7 +410,7 @@ public final class ShareActivity extends Activity {
                 : new Intent(this, ShareActivity.class).setAction(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
             android.app.Notification.Builder b = new android.app.Notification.Builder(this, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_sys_upload).setOnlyAlertOnce(true)
+                .setSmallIcon(R.drawable.ic_upload_cloud).setLargeIcon(logo()).setColor(0xffe8a33d).setOnlyAlertOnce(true)
                 .setContentIntent(android.app.PendingIntent.getActivity(this, sync ? 1 : 0, open, android.app.PendingIntent.FLAG_IMMUTABLE))
                 .setContentTitle("PhotoCloud · Загрузка").setContentText("Подготовка файлов")
                 .setOngoing(true).setShowWhen(false);
@@ -408,11 +428,29 @@ public final class ShareActivity extends Activity {
                     lock.setReferenceCounted(false);
                 }
                 lock.acquire(30*60*1000L);
-            } else if (parts.length == 2) {
+            } else if (parts.length == 2 || parts.length == 7) {
                 int percent = Integer.parseInt(parts[1]);
                 if (lock != null) lock.acquire(30*60*1000L);
-                nm.notify(41, b.setContentText((parts[0].equals("verify") ? "Проверка на ПК · " : "Передача · ")
-                    + percent + "%").setProgress(100, percent, false).build());
+                boolean verify = parts[0].equals("verify");
+                String stage = verify ? "Проверка на ПК" : "Загрузка";
+                String line = stage + " · " + percent + "%";
+                if (parts.length == 7) {
+                    long sent = Long.parseLong(parts[4]), total = Long.parseLong(parts[5]);
+                    long left = Math.max(0, total - sent);
+                    double speed = Long.parseLong(parts[6]);
+                    String rate = speed <= 0 || verify ? "—" : String.format(new Locale("ru"),
+                        "%.1f %s", speed*8/(speed>=125000?1e6:1e3), speed>=125000?"Мбит/с":"кбит/с");
+                    String eta = verify ? "проверка" : speed<=0 ? "вычисляется" :
+                        left==0 ? "0 с" : "≈ " + SyncActivity.eta(left/speed);
+                    String files = parts[2].equals("0") ? "Подготовка · файлов: " + parts[3] : "Файл " + parts[2] + " из " + parts[3];
+                    String volume = SyncActivity.byteSize(sent) + " из " + SyncActivity.byteSize(total);
+                    String title = stage + " · " + percent + "%";
+                    line = files + " · " + rate;
+                    b.setContentTitle(title).setStyle(new android.app.Notification.BigTextStyle()
+                        .bigText(line + "\nПередано " + volume + "\nОсталось " + SyncActivity.byteSize(left)
+                            + " · " + eta));
+                }
+                nm.notify(41, b.setContentText(line).setProgress(100, percent, false).build());
             } else {
                 active = null;
                 stopForeground(STOP_FOREGROUND_REMOVE);

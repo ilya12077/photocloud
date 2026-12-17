@@ -773,7 +773,8 @@ function upEta(sec) {
   if (sec < 3600) return Math.ceil(sec / 60) + ' мин';
   return Math.floor(sec / 3600) + ' ч ' + Math.ceil((sec % 3600) / 60) + ' мин';
 }
-function upProgressTracker(totalBytes) {
+function upProgressTracker(totalBytes, count) {
+  let ordinal = 0;
   let total = totalBytes, completed = 0;
   const samples = [];
   function render(current = 0, label = '', checking = false) {
@@ -788,7 +789,10 @@ function upProgressTracker(totalBytes) {
     const speed = seconds >= 0.3 ? Math.max(0, (last.bytes - first.bytes) / seconds) : 0;
     const left = Math.max(0, total - sent);
     $('up-progress').value = total ? Math.min(100, sent * 100 / total) : 100;
-    androidUpload((checking ? 'verify:' : 'send:') + Math.floor($('up-progress').value));
+    const update = (checking ? 'verify:' : 'send:') + Math.floor($('up-progress').value);
+    if (window.PhotoCloudProgress) {
+      try { window.PhotoCloudProgress.postMessage([update, ordinal, count, sent, total, Math.round(speed)].join(':')); } catch (_) {}
+    } else androidUpload(update);
     $('up-progress-caption').textContent = (checking ? 'Проверка SHA-256 на ПК' :
       'Передача файлов') + (label ? ' · ' + label : '');
     $('up-progress-stats').textContent =
@@ -799,6 +803,7 @@ function upProgressTracker(totalBytes) {
   }
   return {
     render,
+    file(index) { ordinal = index; },
     skip(bytes) { total = Math.max(completed, total - bytes); render(); },
     complete(bytes) { completed += bytes; render(); },
     get completed() { return completed; },
@@ -936,7 +941,7 @@ async function upUpload() {
   $('up-progress').value = 0;
   $('up-progress-caption').textContent = 'Проверяю имена и размеры файлов на ПК…';
   const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
-  const tracker = upProgressTracker(totalBytes);
+  const tracker = upProgressTracker(totalBytes, files.length);
   let skips = [], errors = [], previewComplete = false, rejected = 0;
   const verifying = [];
   let offline = false;
@@ -981,6 +986,7 @@ async function upUpload() {
     const largerCount = checked.results.filter(x => x.status === 'larger').length;
     let currentConflict = 0, batchAnswer = null;
     for (let i = 0; i < files.length; i++) {
+      tracker.file(i + 1);
       if (ctrl.signal.aborted || offline) break;
       const f = files[i], check = checked.results[i];
       let allowed = true, allowLarger = false;
