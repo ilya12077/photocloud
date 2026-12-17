@@ -677,28 +677,60 @@ def _android_return(request: Request, provider: str):
 
 @app.get("/android/return")
 async def android_link_help():
-    return no_store(Response(
-        '<!doctype html><html lang="ru"><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<title>PhotoCloud</title><h2>PhotoCloud</h2>'
-        '<p><a id="open" hidden>Вернуться в PhotoCloud</a></p>'
-        '<p>Если переход не сработал, разрешите PhotoCloud открывать поддерживаемые ссылки '
-        'в настройках Android и повторите вход.</p>'
-        '<script src="/android/return.js"></script></html>',
+    return no_store(Response("""<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#111214" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
+<title>Возврат в PhotoCloud</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/android/return.js" defer></script>
+</head>
+<body>
+<main class="login">
+  <section class="login-card" aria-label="Возврат в приложение">
+    <div class="brand"><span class="logo" aria-hidden="true"></span><span class="brand-name">PhotoCloud</span></div>
+    <div id="status" role="status">Открываем приложение…</div>
+    <button id="open" type="button" hidden>Вернуться в PhotoCloud</button>
+    <details class="hint" id="help" hidden>
+      <summary>Приложение не открылось?</summary>
+      <p>В настройках Android выберите «Приложения» → PhotoCloud → «Открывать по умолчанию». Разрешите открывать поддерживаемые ссылки и повторите вход.</p>
+    </details>
+    <noscript>Включите JavaScript в браузере и повторите вход в приложении.</noscript>
+  </section>
+</main>
+</body>
+</html>""",
         media_type="text/html", headers={"Referrer-Policy": "no-referrer"}))
 
 
 @app.get("/android/return.js")
 async def android_link_script():
-    return no_store(Response("""
-    const fragment = location.hash.slice(1);
-    if (/^(google|yandex)[?][a-zA-Z0-9_%&=+.-]+$/.test(fragment)) {
-      const link = document.getElementById('open');
-      link.href = 'intent://photocloud.bestserverever.ru/android/return#' + fragment
-        + '#Intent;scheme=https;package=ru.photocloud.share;end';
-      link.hidden = false;
-    }
-    """, media_type="application/javascript"))
+    return no_store(Response("""(() => {
+  const fragment = location.hash.slice(1);
+  const status = document.getElementById('status');
+  const button = document.getElementById('open');
+  const params = new URLSearchParams(fragment.slice(fragment.indexOf('?') + 1));
+  if (fragment.length > 8192 || !/^(google|yandex)[?][a-zA-Z0-9_%&=+.-]+$/.test(fragment)
+      || !/^[a-zA-Z0-9_-]{43}$/.test(params.get('state') || '')
+      || !(params.get('code') || params.get('error'))) {
+    status.textContent = 'Ссылка недействительна. Начните вход заново в приложении PhotoCloud.';
+    return;
+  }
+  const target = 'intent://photocloud.bestserverever.ru/android/return#' + fragment
+    + '#Intent;scheme=https;package=ru.photocloud.share;end';
+  button.hidden = false;
+  const launch = () => { location.replace(target); };
+  button.addEventListener('click', launch);
+  setTimeout(() => {
+    status.textContent = 'Если приложение не открылось, нажмите кнопку ниже.';
+    document.getElementById('help').hidden = false;
+  }, 1800);
+  if (!document.hidden && performance.getEntriesByType('navigation')[0]?.type !== 'back_forward') launch();
+})();""", media_type="application/javascript"))
 
 
 @app.get("/auth/google")
