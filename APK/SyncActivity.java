@@ -155,10 +155,12 @@ public final class SyncActivity extends Activity {
         picker.show();
     }
     private final class FolderTile extends LinearLayout {
-        final TextView count, path, parentPath, target;
+        final TextView count, path, fullPath, target;
         final CheckBox check;
-        FolderTile(){
+        final FolderTiles owner;
+        FolderTile(FolderTiles owner){
             super(SyncActivity.this);
+            this.owner=owner;
             setOrientation(VERTICAL);
             setPadding(dp(10),dp(6),dp(10),dp(10));
             LinearLayout header=new LinearLayout(getContext());
@@ -173,12 +175,13 @@ public final class SyncActivity extends Activity {
             addView(header);
             path=line(15,2);
             path.setTypeface(Typeface.DEFAULT_BOLD);
+            path.setMinLines(2);
             path.setGravity(Gravity.CENTER_VERTICAL);
             addView(path,new LinearLayout.LayoutParams(-1,0,1));
-            parentPath=line(12,1);
-            parentPath.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-            parentPath.setTextColor(0xFFBBC1C8);
-            addView(parentPath);
+            fullPath=new TextView(getContext());
+            fullPath.setTextSize(12);
+            fullPath.setTextColor(0xFFBBC1C8);
+            addView(fullPath,new LinearLayout.LayoutParams(-1,-2));
             target=line(13,1);
             addView(target);
         }
@@ -191,7 +194,11 @@ public final class SyncActivity extends Activity {
         }
         @Override protected void onMeasure(int width,int height){
             int side=MeasureSpec.getSize(width);
-            super.onMeasure(width,MeasureSpec.makeMeasureSpec(side,MeasureSpec.EXACTLY));
+            // GridView rows need equal tile heights; reserve room for the longest wrapped path.
+            super.onMeasure(width,MeasureSpec.makeMeasureSpec(0,MeasureSpec.UNSPECIFIED));
+            int contentWidth=Math.max(1,side-getPaddingLeft()-getPaddingRight());
+            int needed=getMeasuredHeight()-fullPath.getMeasuredHeight()+owner.maxPathHeight(contentWidth);
+            super.onMeasure(width,MeasureSpec.makeMeasureSpec(Math.max(side,needed),MeasureSpec.EXACTLY));
         }
         void bind(String p){
             boolean on=prefs.contains("to:"+p);
@@ -209,8 +216,7 @@ public final class SyncActivity extends Activity {
             String full=p.replaceAll("/+$","");
             int cut=full.lastIndexOf('/')+1;
             path.setText(cut==0?p:full.substring(cut));
-            parentPath.setText(full.substring(0,cut));
-            parentPath.setVisibility(cut==0?GONE:VISIBLE);
+            fullPath.setText(full.isEmpty()?p:full);
             target.setTextColor(accent);
             target.setText(on?"→ "+destination(p):"Не выбрана");
             setContentDescription(p+", "+count.getText()+", "+(on?"Выбрана, ":"")+target.getText());
@@ -219,12 +225,29 @@ public final class SyncActivity extends Activity {
     private final class FolderTiles extends BaseAdapter {
         final List<String> options;
         boolean changed;
+        int measuredPathWidth=-1, measuredPathHeight;
         FolderTiles(List<String> options){this.options=options;}
+        int maxPathHeight(int width){
+            if(measuredPathWidth!=width){
+                TextView probe=new TextView(SyncActivity.this);
+                probe.setTextSize(12);
+                int spec=View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY);
+                measuredPathHeight=0;
+                for(String p:options){
+                    String full=p.replaceAll("/+$","");
+                    probe.setText(full.isEmpty()?p:full);
+                    probe.measure(spec,View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+                    measuredPathHeight=Math.max(measuredPathHeight,probe.getMeasuredHeight());
+                }
+                measuredPathWidth=width;
+            }
+            return measuredPathHeight;
+        }
         public int getCount(){return options.size();}
         public String getItem(int i){return options.get(i);}
         public long getItemId(int i){return i;}
         public View getView(int i,View recycled,ViewGroup parent){
-            FolderTile tile=recycled==null?new FolderTile():(FolderTile)recycled;
+            FolderTile tile=recycled==null?new FolderTile(this):(FolderTile)recycled;
             tile.bind(getItem(i));
             return tile;
         }
