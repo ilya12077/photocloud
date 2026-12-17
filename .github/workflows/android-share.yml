@@ -1,0 +1,30 @@
+name: Build PhotoCloud Share
+on:
+  push:
+    paths: ['APK/**', '.github/workflows/android-share.yml']
+  pull_request:
+    paths: ['APK/**', '.github/workflows/android-share.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: |-
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+      - name: Build and verify APK
+        env:
+          PHOTOCLOUD_SIGNING: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && secrets.PHOTOCLOUD_SIGNING || '' }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: bash build.sh
+        working-directory: APK
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: hashFiles('APK/out/PhotoCloud.apk') != ''
+        with:
+          archive: false
+          path: APK/out/PhotoCloud.apk
+          if-no-files-found: error
