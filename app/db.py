@@ -68,6 +68,7 @@ SCHEMA = [
     # удалять с ПК будет отдельный клиент, он же решает. key (путь+размер+mtime) и sha —
     # каким файл был при пометке: изменившийся после пометки файл удалять нельзя
     "CREATE TABLE IF NOT EXISTS sync_deleted (sha TEXT PRIMARY KEY) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS sync_deleted_versions (sha TEXT PRIMARY KEY, version INTEGER NOT NULL) WITHOUT ROWID",
     """CREATE TABLE IF NOT EXISTS delete_marks (
         path TEXT PRIMARY KEY, key TEXT NOT NULL, sha TEXT, by TEXT NOT NULL, at REAL NOT NULL)""",
     # группы (стопки): в ленте — одна обложка, по нажатию раскрывается. У каждого свои.
@@ -490,6 +491,8 @@ class DB:
                         continue
                     if mark[1]:
                         self.con.execute("INSERT OR IGNORE INTO sync_deleted VALUES(?)", (mark[1],))
+                        self.con.execute("""INSERT INTO sync_deleted_versions VALUES(?,1)
+                            ON CONFLICT(sha) DO UPDATE SET version=version+1""", (mark[1],))
                     self.con.execute("INSERT OR REPLACE INTO backup_deleted VALUES(?,?)", (path, time.time()))
                     self.con.execute("DELETE FROM delete_marks WHERE path=?", (path,))
                     paths.append(path)

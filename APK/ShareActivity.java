@@ -82,10 +82,11 @@ public final class ShareActivity extends Activity {
         if (Intent.ACTION_VIEW.equals(intent.getAction())) {
             String url = callbackUrl(intent);
             if (url != null && web != null) web.loadUrl(url);
-        } else {
+        } else if (Intent.ACTION_SEND.equals(intent.getAction()) || Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
             setIntent(intent);
             recreate();
         }
+        // Launcher/task re-entry must not recreate the WebView or dismiss settings.
     }
 
     @Override public void onCreate(Bundle state) {

@@ -67,7 +67,11 @@ class PendingCatalogue:
             con = self.db.con
             con.execute("BEGIN IMMEDIATE")
             try:
-                con.execute("INSERT OR IGNORE INTO sync_deleted SELECT sha FROM upload_catalogue WHERE id=?", (ident,))
+                row = con.execute("SELECT sha FROM upload_catalogue WHERE id=?", (ident,)).fetchone()
+                if row:
+                    con.execute("INSERT OR IGNORE INTO sync_deleted VALUES(?)", row)
+                    con.execute("""INSERT INTO sync_deleted_versions VALUES(?,1)
+                        ON CONFLICT(sha) DO UPDATE SET version=version+1""", row)
                 self._drop(con, ident)
                 con.execute("COMMIT")
             except BaseException:
