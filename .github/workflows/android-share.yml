@@ -1,9 +1,9 @@
 name: Build PhotoCloud Share
 on:
   push:
-    paths: ['APK/**', '.github/workflows/android-share.yml']
+    paths: ['apk/**', '.github/workflows/android-share.yml']
   pull_request:
-    paths: ['APK/**', '.github/workflows/android-share.yml']
+    paths: ['apk/**', '.github/workflows/android-share.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -21,23 +21,23 @@ jobs:
           PHOTOCLOUD_SIGNING: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && secrets.PHOTOCLOUD_SIGNING || '' }}
           BUILD_NUMBER: ${{ github.run_number }}
         run: bash build.sh
-        working-directory: APK
+        working-directory: apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: hashFiles('APK/out/PhotoCloud.apk') != ''
+        if: hashFiles('apk/out/PhotoCloud.apk') != ''
         with:
           archive: false
-          path: APK/out/PhotoCloud.apk
+          path: apk/out/PhotoCloud.apk
           if-no-files-found: error
 
       - name: Publish signed Android release
-        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && hashFiles('APK/out/PhotoCloud.apk') != ''
+        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && hashFiles('apk/out/PhotoCloud.apk') != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          apk=APK/out/PhotoCloud.apk
+          apk=apk/out/PhotoCloud.apk
           version=$((GITHUB_RUN_NUMBER + 3))
-          grep -F "package: name='ru.photocloud.share' versionCode='$version'" APK/out/badging.txt
+          grep -F "package: name='ru.photocloud.share' versionCode='$version'" apk/out/badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/cert.txt"
           grep -Fix 'Signer #1 certificate SHA-256 digest: 182d82f1edd3e21f564ea2e6327e29400f855657103d2ab202844de771cdf4a1' "$RUNNER_TEMP/cert.txt"
           gh release create "android-v$version" "$apk" --target "$GITHUB_SHA" --latest \
