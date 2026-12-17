@@ -393,7 +393,7 @@ async def android_asset_links(request: Request):
     if request.url.hostname != "photocloud.bestserverever.ru":
         return []
     return [{
-        "relation": ["delegate_permission/common.get_login_creds"],
+        "relation": ["delegate_permission/common.get_login_creds", "delegate_permission/common.handle_all_urls"],
         "target": {
             "namespace": "android_app",
             "package_name": "ru.photocloud.share",
@@ -645,6 +645,49 @@ async def auth_providers():
     return no_store(JSONResponse({"google": google is not None, "yandex": yandex is not None}))
 
 
+_android_oauth: dict[str, tuple[str, float]] = {}
+
+
+def _remember_android(request: Request, provider: str, state: str) -> None:
+    if "; wv)" not in request.headers.get("user-agent", ""):
+        return
+    now = time.monotonic()
+    for key, (_, expires) in list(_android_oauth.items()):
+        if expires <= now:
+            del _android_oauth[key]
+    if len(_android_oauth) < 2000:
+        _android_oauth[state] = (provider, now + 600)
+
+
+def _android_return(request: Request, provider: str):
+    # The browser does not share the WebView's state cookie. Never redeem a code here.
+    q = request.query_params
+    state = q.get("state", "")
+    saved = _android_oauth.get(state)
+    if not saved or saved[0] != provider or saved[1] <= time.monotonic():
+        return None
+    if request.cookies.get(OAUTH_COOKIE) == state:
+        _android_oauth.pop(state, None)
+        return None
+    from html import escape
+    from urllib.parse import urlencode
+    params = urlencode({k: q[k] for k in ("state", "code", "error") if k in q})
+    link = "https://photocloud.bestserverever.ru/android/return#" + provider + "?" + params
+    return no_store(Response(
+        '<!doctype html><html lang="ru"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>PhotoCloud</title><h2>PhotoCloud</h2>'
+        f'<p><a rel="noreferrer" href="{escape(link)}">Вернуться в PhotoCloud</a></p>'
+        '<p>Завершите вход в приложении на этом телефоне.</p></html>',
+        media_type="text/html", headers={"Referrer-Policy": "no-referrer"}))
+
+
+@app.get("/android/return")
+async def android_link_help():
+    return no_store(Response("В настройках Android разрешите PhotoCloud открывать поддерживаемые ссылки. "
+                             "Затем вернитесь назад и снова нажмите ссылку.", media_type="text/plain"))
+
+
 @app.get("/auth/google")
 async def google_start(request: Request):
     if google is None:
@@ -655,6 +698,7 @@ async def google_start(request: Request):
         url, state = google.start(request.query_params.get("r") == "1")
     except GoogleError:
         raise HTTPException(503) from None
+    _remember_android(request, "google", state)
     resp = RedirectResponse(url, 303)
     # Lax: cookie должна вернуться при переходе со страницы Google обратно к нам
     resp.set_cookie(OAUTH_COOKIE, state, max_age=600, path="/", secure=S.cookie_secure,
@@ -667,6 +711,9 @@ async def google_callback(request: Request):
     if google is None:
         raise HTTPException(404)
     ip = ip_of(request)
+    mobile = _android_return(request, "google")
+    if mobile is not None:
+        return mobile
     q = request.query_params
 
     def fail(code: str) -> Response:
@@ -712,6 +759,7 @@ async def yandex_start(request: Request):
         url, state = yandex.start(request.query_params.get("r") == "1")
     except YandexError:
         raise HTTPException(503) from None
+    _remember_android(request, "yandex", state)
     resp = RedirectResponse(url, 303)
     # Lax: cookie должна вернуться при переходе со страницы Яндекса обратно к нам
     resp.set_cookie(OAUTH_COOKIE, state, max_age=600, path="/", secure=S.cookie_secure,
@@ -724,6 +772,9 @@ async def yandex_callback(request: Request):
     if yandex is None:
         raise HTTPException(404)
     ip = ip_of(request)
+    mobile = _android_return(request, "yandex")
+    if mobile is not None:
+        return mobile
     q = request.query_params
 
     def fail(code: str) -> Response:
