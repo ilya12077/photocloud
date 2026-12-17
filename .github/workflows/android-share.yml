@@ -40,5 +40,6 @@ jobs:
           grep -F "package: name='ru.photocloud.share' versionCode='$version'" APK/out/badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/cert.txt"
           grep -Fix 'Signer #1 certificate SHA-256 digest: 182d82f1edd3e21f564ea2e6327e29400f855657103d2ab202844de771cdf4a1' "$RUNNER_TEMP/cert.txt"
-          gh release create "android-v$version" "$apk" --target "$GITHUB_SHA" --latest=false \
+          gh release create "android-v$version" "$apk" --target "$GITHUB_SHA" --latest \
             --title "PhotoCloud Android · $version" --notes "Подписанный APK для Android. Код версии $version."
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "android-v$version"
