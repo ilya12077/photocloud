@@ -67,7 +67,68 @@ public final class ShareActivity extends Activity {
         if (code==1) open();
     }
 
+    // Independent of WebView cookies and login. Never follow URLs supplied by release metadata.
+    private void checkForUpdate() {
+        new Thread(() -> {
+            java.net.HttpURLConnection conn = null;
+            try {
+                long installed = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
+                conn = (java.net.HttpURLConnection) new java.net.URL(
+                    "https://api.github.com/repos/ilya12077/photocloud/releases?per_page=20").openConnection();
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(8000);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("User-Agent", "PhotoCloud-Android");
+                if (conn.getResponseCode() != 200) return;
+                java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
+                try (InputStream input = conn.getInputStream()) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = input.read(buf)) != -1) {
+                        if (data.size() + n > 1048576) return;
+                        data.write(buf, 0, n);
+                    }
+                }
+                org.json.JSONArray list = new org.json.JSONArray(data.toString("UTF-8"));
+                long newest = installed;
+                for (int i = 0; i < list.length(); i++) {
+                    org.json.JSONObject release = list.getJSONObject(i);
+                    String tag = release.optString("tag_name");
+                    if (release.optBoolean("draft") || release.optBoolean("prerelease")
+                            || !tag.matches("android-v[1-9][0-9]{0,9}")) continue;
+                    org.json.JSONArray assets = release.getJSONArray("assets");
+                    for (int j = 0; j < assets.length(); j++) {
+                        org.json.JSONObject asset = assets.getJSONObject(j);
+                        if ("PhotoCloud.apk".equals(asset.optString("name"))
+                                && "uploaded".equals(asset.optString("state")))
+                            newest = Math.max(newest, Long.parseLong(tag.substring(9)));
+                    }
+                }
+                if (newest <= installed) return;
+                final long version = newest;
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    new android.app.AlertDialog.Builder(this)
+                        .setTitle("Обновление PhotoCloud")
+                        .setMessage("Доступна сборка " + version + ". Скачать APK с GitHub через браузер?")
+                        .setNegativeButton("Позже", null)
+                        .setPositiveButton("Скачать", (dialog, which) -> {
+                            Uri url = Uri.parse("https://github.com/ilya12077/photocloud/releases/download/android-v"
+                                    + version + "/PhotoCloud.apk");
+                            try { startActivity(new Intent(Intent.ACTION_VIEW, url)); }
+                            catch (ActivityNotFoundException e) {
+                                Toast.makeText(this, "Не удалось открыть браузер", Toast.LENGTH_LONG).show();
+                            }
+                        }).show();
+                });
+            } catch (Exception e) {
+                android.util.Log.d("PhotoCloud", "Update check unavailable: " + e.getClass().getSimpleName());
+            } finally { if (conn != null) conn.disconnect(); }
+        }, "PhotoCloudUpdates").start();
+    }
+
     private void open() {
+        checkForUpdate();
         web = new WebView(this);
         // Keep fixed HTML controls inside the safe area by sizing the whole WebView.
         FrameLayout root = new FrameLayout(this);
