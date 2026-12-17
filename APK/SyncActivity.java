@@ -26,7 +26,7 @@ public final class SyncActivity extends Activity {
     private final ExecutorService previews=Executors.newFixedThreadPool(2);
     private final Handler ui=new Handler(Looper.getMainLooper());
     private volatile boolean closed;
-    private volatile HttpURLConnection connection;
+    private final Set<HttpURLConnection> connections=ConcurrentHashMap.newKeySet();
     private boolean busy, asking;
     private enum PcState { CHECKING, READY, OFFLINE, UNAVAILABLE, UNCONFIGURED }
     private PcState pcState=PcState.CHECKING;
@@ -788,6 +788,44 @@ public final class SyncActivity extends Activity {
         uploadBar.setVisibility(View.GONE);uploadStats.setVisibility(View.GONE);
         resort();setBusy(false);summary();
     }
+    private static final class PendingVerification {
+        final Photo photo;
+        final Future<Void> result;
+        PendingVerification(Photo photo,Future<Void> result){this.photo=photo;this.result=result;}
+    }
+    private void markUploaded(Photo f){
+        known.add(f.sha);
+        remember(f.sha,OK);
+        db.delete("restored_deletions","sha=?",new String[]{f.sha});
+        db.execSQL("UPDATE files SET status=? WHERE uri=? AND sha=?",new Object[]{OK,f.uri.toString(),f.sha});
+        post(()->{f.state=OK;f.selected=false;refreshViews();});
+    }
+    private Exception uploadFailure(Photo f,Exception error){
+        PcState current=readPcState();
+        post(()->{
+            pcState=current;
+            if(current==PcState.READY){f.state=ERROR;refreshViews();}
+        });
+        return current==PcState.READY?error:new Problem(pcLabel(current)+". Повторите загрузку после восстановления связи.");
+    }
+    private void awaitVerification(PendingVerification pending)throws Exception{
+        try{
+            pending.result.get();
+        }catch(ExecutionException e){
+            Throwable cause=e.getCause();
+            throw uploadFailure(pending.photo,cause instanceof Exception?(Exception)cause:new IOException(cause));
+        }
+        markUploaded(pending.photo);
+    }
+    private void finishTransfer(String path)throws Exception{
+        boolean finished=false;
+        try{
+            finished=request(path+"finish",new JSONObject(),-1).getBoolean("ok");
+            if(!finished)throw new IOException();
+        }finally{
+            if(!finished&&!closed)try{request(path+"cancel",new JSONObject(),-1);}catch(Exception ignored){}
+        }
+    }
     private void upload(List<Photo> batch){
         if(busy||partial||pcState!=PcState.READY)return;
         setBusy(true);
@@ -795,7 +833,10 @@ public final class SyncActivity extends Activity {
         uploadStats.setText("");status.setText("Проверяем имена и состояние файлов…");
         worker.execute(()->{
             UploadProgress progress=new UploadProgress(batch);
+            ExecutorService verifier=Executors.newSingleThreadExecutor();
+            ArrayDeque<PendingVerification> pending=new ArrayDeque<>();
             int skipped=0;
+            Exception failure=null;
             try{
                 PcState ready=readPcState();
                 if(ready!=PcState.READY){
@@ -808,6 +849,9 @@ public final class SyncActivity extends Activity {
                 int n=0;
                 for(Photo f:batch){
                     check();
+                    // Consume completed confirmations without delaying transmission.
+                    while(!pending.isEmpty()&&pending.peekFirst().result.isDone())
+                        awaitVerification(pending.removeFirst());
                     String label="файл "+(++n)+"/"+batch.size()+" · "+f.name;
                     if(serverHidden.contains(f.sha)||(!known.contains(f.sha)&&removed.contains(f.sha)&&!restoredDeletion(f.sha))){
                         String state=serverHidden.contains(f.sha)?SERVER_IGNORE:IGNORE;
@@ -815,38 +859,49 @@ public final class SyncActivity extends Activity {
                         post(()->{f.state=state;f.selected=false;refreshViews();});
                         continue;
                     }
-                    if(!known.contains(f.sha)){
+                    if(known.contains(f.sha)){
+                        progress.skip(f.size);markUploaded(f);
                         progress.render(0,label,false,true);
-                        try{transfer(f,progress,label);}
-                        catch(Exception e){
-                            PcState current=readPcState();
-                            post(()->{
-                                pcState=current;
-                                // A disconnected PC is not a damaged or invalid photo.
-                                if(current==PcState.READY){f.state=ERROR;refreshViews();}
-                            });
-                            if(current!=PcState.READY)throw new Problem(pcLabel(current)+". Повторите загрузку после восстановления связи.");
-                            throw e;
-                        }
-                        progress.complete(f.size);
-                    }else progress.skip(f.size);
+                        continue;
+                    }
+                    String transferLabel=label+(pending.isEmpty()?"":" · проверяется предыдущий файл");
+                    progress.render(0,transferLabel,false,true);
+                    String path;
+                    try{path=transfer(f,progress,transferLabel);}
+                    catch(Exception e){throw uploadFailure(f,e);}
+                    progress.complete(f.size);
+                    // The verification executor owns this path from now on.
+                    pending.addLast(new PendingVerification(f,verifier.submit(()->{finishTransfer(path);return null;})));
                     progress.render(0,label,false,true);
-                    known.add(f.sha);
-                    remember(f.sha,OK);
-                    db.delete("restored_deletions","sha=?",new String[]{f.sha});
-                    db.execSQL("UPDATE files SET status=? WHERE uri=? AND sha=?",new Object[]{OK,f.uri.toString(),f.sha});
-                    post(()->{f.state=OK;f.selected=false;refreshViews();});
+                    if(pending.size()>=4){
+                        progress.render(0,"ожидание проверки переданных файлов",true,true);
+                        awaitVerification(pending.removeFirst());
+                    }
                 }
-                int excludedCount=skipped;
-                post(()->{endUpload();toast(excludedCount==0?"Загрузка завершена":
-                    "Загрузка завершена. Исключено на сервере: "+excludedCount);});
-            }catch(Exception e){
-                post(()->{endUpload();status.setText("Загрузка остановлена. "+(e instanceof Problem?
-                    e.getMessage():"Проверьте связь и повторите сверку."));});
+            }catch(Exception e){failure=e;}
+            finally{
+                // Even if a later transfer fails, settle earlier confirmations.
+                if(!pending.isEmpty()&&!closed)progress.render(0,"ожидание проверки переданных файлов",true,true);
+                while(!pending.isEmpty()&&!closed){
+                    try{awaitVerification(pending.removeFirst());}
+                    catch(Exception e){if(failure==null)failure=e;}
+                }
+                verifier.shutdownNow();
             }
+            if(closed)return;
+            int excludedCount=skipped;
+            Exception error=failure;
+            post(()->{
+                endUpload();
+                if(error!=null){
+                    status.setText("Загрузка остановлена. "+(error instanceof Problem?
+                        error.getMessage():"Проверьте связь и повторите сверку."));
+                }else toast(excludedCount==0?"Загрузка завершена":
+                    "Загрузка завершена. Исключено на сервере: "+excludedCount);
+            });
         });
     }
-    private void transfer(Photo f,UploadProgress progress,String label)throws Exception{
+    private String transfer(Photo f,UploadProgress progress,String label)throws Exception{
         JSONObject meta=new JSONObject().put("name",f.name).put("folder",f.target)
             .put("size",f.size).put("mtime",f.mtime);
         JSONObject inspect=new JSONObject().put("folder",f.target).put("files",new JSONArray().put(meta));
@@ -857,7 +912,7 @@ public final class SyncActivity extends Activity {
         String id=request("upload/start",meta,-1).getString("id");
         if(!id.matches("[0-9a-f]{32}"))throw new IOException();
         String path="upload/"+id+"/";
-        boolean finished=false;
+        boolean handedOff=false;
         try(InputStream in=open(f)){
             MessageDigest hash=digest();
             long offset=0;
@@ -880,11 +935,12 @@ public final class SyncActivity extends Activity {
                 db.delete("files","uri=?",new String[]{f.uri.toString()});
                 throw new Problem("Файл изменился. Повторите сверку.");
             }
-            progress.render(f.size,label,true,true);
-            finished=request(path+"finish",new JSONObject(),-1).getBoolean("ok");
-            if(!finished)throw new IOException();
+            // All bytes and the original local hash are confirmed; server
+            // verification is handed to the independent finish executor.
+            handedOff=true;
+            return path;
         }finally{
-            if(!finished && !closed)try{request(path+"cancel",new JSONObject(),-1);}catch(Exception ignored){}
+            if(!handedOff&&!closed)try{request(path+"cancel",new JSONObject(),-1);}catch(Exception ignored){}
         }
     }
     private void check()throws IOException{
@@ -894,8 +950,9 @@ public final class SyncActivity extends Activity {
     private JSONObject request(String path,Object body,long offset)throws Exception{
         check();
         HttpURLConnection c=(HttpURLConnection)new URL(ShareActivity.HOME+"api/"+path).openConnection();
-        connection=c;
+        connections.add(c);
         try{
+            check();
             c.setInstanceFollowRedirects(false);c.setUseCaches(false);
             boolean readiness=path.equals("upload/folders");
             c.setConnectTimeout(readiness?5000:12000);
@@ -928,7 +985,7 @@ public final class SyncActivity extends Activity {
                 }
                 return new JSONObject(data.toString("UTF-8"));
             }
-        }finally{connection=null;c.disconnect();}
+        }finally{connections.remove(c);c.disconnect();}
     }
     private class ViewMode extends ImageButton {
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1197,8 +1254,7 @@ public final class SyncActivity extends Activity {
         closed=true;
         if(selectionSurface!=null)selectionSurface.cancelGesture();
         ui.removeCallbacksAndMessages(null);
-        HttpURLConnection c=connection;
-        if(c!=null)new Thread(c::disconnect).start();
+        for(HttpURLConnection c:connections)new Thread(c::disconnect).start();
         previews.shutdownNow();
         worker.execute(()->{if(db!=null)db.close();});
         worker.shutdown();

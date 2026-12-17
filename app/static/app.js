@@ -700,9 +700,15 @@ async function upSendOne(file, folder, signal, onProgress, allowLarger = false, 
       sent += bytes.size;
       onProgress(sent / file.size);
     }
-    $('up-status').textContent = 'Файл передан. Проверяю целостность на ПК: ' + file.name;
     onVerify();
-    await upPostJSON('/api/upload/' + task.id + '/finish', {}, signal);
+    // Return the confirmation separately so the next file can be transmitted.
+    // Always settle the promise, even if it fails before the caller drains it.
+    const verification = upPostJSON('/api/upload/' + task.id + '/finish', {}, signal)
+      .then(() => ({ok:true}), async error => {
+        await upPostJSON('/api/upload/' + task.id + '/cancel', {}).catch(() => {});
+        return {ok:false, error};
+      });
+    return {verification};
   } catch (error) {
     await upPostJSON('/api/upload/' + task.id + '/cancel', {}).catch(() => {});
     throw error;
@@ -927,6 +933,31 @@ async function upUpload() {
   const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
   const tracker = upProgressTracker(totalBytes);
   let skips = [], errors = [], previewComplete = false, rejected = 0;
+  const verifying = [];
+  let offline = false;
+  function uploadError(error, f, i) {
+    if (ctrl.signal.aborted) return;
+    if (/^Дубль:/.test(error.message)) {
+      skips.push(f.name + ' — дубль обнаружен при повторной проверке');
+      remaining.delete(i);
+    } else errors.push(f.name + ': ' + error.message);
+    if (/ПК выключ|ПК выключился|Restored не настроен|компьютер.*недоступ|Связь с ПК прервана/i.test(error.message)) {
+      offline = true;
+      UP.available = false;
+      UP.offlineMessage = error.message;
+      $('up-offline').hidden = false;
+      $('up-offline-text').textContent = error.message + ' Включите ПК и повторите загрузку.';
+    }
+  }
+  async function drainVerification() {
+    const pending = verifying.shift();
+    if (!pending) return;
+    const result = await pending.verification;
+    if (result.ok) {
+      UP.done++;
+      remaining.delete(pending.i);
+    } else uploadError(result.error, pending.f, pending.i);
+  }
   tracker.render(0, 'подготовка партии');
   try {
     $('up-progress-caption').textContent = 'Проверяю EXIF…';
@@ -945,7 +976,7 @@ async function upUpload() {
     const largerCount = checked.results.filter(x => x.status === 'larger').length;
     let currentConflict = 0, batchAnswer = null;
     for (let i = 0; i < files.length; i++) {
-      if (ctrl.signal.aborted) break;
+      if (ctrl.signal.aborted || offline) break;
       const f = files[i], check = checked.results[i];
       let allowed = true, allowLarger = false;
       if (check.status === 'duplicate') {
@@ -978,32 +1009,27 @@ async function upUpload() {
         $('up-status').textContent = 'Передаю ' + (i + 1) + ' из ' + files.length + ': ' + f.name;
         let uploadedBytes = 0;
         try {
-          await upSendOne(f, folder, ctrl.signal, progress => {
+          const transfer = await upSendOne(f, folder, ctrl.signal, progress => {
             uploadedBytes = Math.round(progress * f.size);
-            tracker.render(uploadedBytes, 'файл ' + (i + 1) + '/' + files.length + ' · ' + f.name);
+            tracker.render(uploadedBytes, 'файл ' + (i + 1) + '/' + files.length + ' · ' + f.name +
+              (verifying.length ? ' · проверяется предыдущий файл' : ''));
           }, allowLarger, () => {
             tracker.render(f.size, 'файл ' + (i + 1) + '/' + files.length + ' · ' + f.name, true);
           });
           tracker.complete(f.size);
-          UP.done++;
-          remaining.delete(i);
+          verifying.push({verification:transfer.verification, f, i});
+          // Bound the pipeline to four unconfirmed files; the server verifies
+          // one at a time and prioritizes incoming write requests.
+          if (verifying.length >= 4) {
+            $('up-status').textContent = 'Проверяю целостность переданных файлов на ПК…';
+            tracker.render(0, 'ожидание проверки', true);
+            await drainVerification();
+          }
         } catch (error) {
           tracker.skip(f.size - uploadedBytes);
           tracker.complete(uploadedBytes);
-          if (ctrl.signal.aborted) break;
-          if (/^Дубль:/.test(error.message)) {
-            skips.push(f.name + ' — дубль обнаружен при повторной проверке');
-            remaining.delete(i);
-          } else {
-            errors.push(f.name + ': ' + error.message);
-          }
-          if (/ПК выключ|ПК выключился|Restored не настроен|компьютер.*недоступ|Связь с ПК прервана/i.test(error.message)) {
-            UP.available = false;
-            UP.offlineMessage = error.message;
-            $('up-offline').hidden = false;
-            $('up-offline-text').textContent = error.message + ' Включите ПК и повторите загрузку.';
-            break;
-          }
+          uploadError(error, f, i);
+          if (ctrl.signal.aborted || offline) break;
         }
       } else {
         tracker.skip(f.size);
@@ -1013,6 +1039,11 @@ async function upUpload() {
   } catch (error) {
     if (!ctrl.signal.aborted) errors.push('Не удалось проверить дубликаты: ' + error.message);
   } finally {
+    if (verifying.length) {
+      $('up-status').textContent = 'Проверяю целостность переданных файлов на ПК…';
+      tracker.render(0, 'ожидание проверки', true);
+      while (verifying.length) await drainVerification();
+    }
     $('up-duplicate-dialog').hidden = true;
     UP.busy = false; UP.abort = null;
     $('up-cancel').hidden = true;

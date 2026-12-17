@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import logging
@@ -92,13 +93,48 @@ class UploadQueue:
         self.last_refresh = 0.0
         self.done = {}
         self._foreground_at = float("-inf")
+        self._verify_slot = threading.Lock()
+        self._io_priority = threading.Condition()
+        self._writers = 0
+        self._reading = False
+
+    @contextmanager
+    def _write_priority(self):
+        # Announce writers before waiting: a verifier yields after one read.
+        with self._io_priority:
+            self._writers += 1
+            while self._reading:
+                self._io_priority.wait()
+        try:
+            yield
+        finally:
+            with self._io_priority:
+                self._writers -= 1
+                self._io_priority.notify_all()
+
+    def _verify_read(self, item, source):
+        with self._io_priority:
+            while self._writers:
+                if item["cancelled"].is_set():
+                    raise ValueError("проверка отменена")
+                self._io_priority.wait(timeout=.1)
+            if item["cancelled"].is_set():
+                raise ValueError("проверка отменена")
+            self._reading = True
+        try:
+            # Small read units bound the delay imposed on waiting writers.
+            return source.read(256 * 1024) if self.writer.local else _gated(source.read, 256 * 1024)
+        finally:
+            with self._io_priority:
+                self._reading = False
+                self._io_priority.notify_all()
 
     def defer_scan(self):
         # Writers signal before waiting on mu, so an ongoing scan can yield.
         self._foreground_at = time.monotonic()
 
     def scan_deferred(self):
-        return time.monotonic() - self._foreground_at < 15
+        return self._verify_slot.locked() or time.monotonic() - self._foreground_at < 15
 
     def _validate_id(self, ident):
         if not isinstance(ident, str) or not ID_PATTERN.fullmatch(ident):
@@ -152,7 +188,7 @@ class UploadQueue:
         if not self.writer.enabled:
             raise ConnectionError("папка Restored недоступна для записи")
         self.defer_scan()
-        with self.mu:
+        with self._write_priority(), self.mu:
             # Брошенные браузером передачи: закрыть SMB-файлы через 30 минут
             # отсутствия блоков. Удаляем только частичные файлы на ПК.
             stale = [key for key, obj in self.active.items()
@@ -185,7 +221,7 @@ class UploadQueue:
         if not data or len(data) > CHUNK_MAX or type(offset) is not int:
             raise ValueError("неверный блок передачи")
         self.defer_scan()
-        with self.mu:
+        with self._write_priority(), self.mu:
             item = self.active.get(ident)
             if not item or item["user"] != user or item["state"] != "uploading":
                 raise ValueError("загрузка недоступна")
@@ -232,7 +268,12 @@ class UploadQueue:
             item = self.active.get(ident)
             if not item or item["user"] != user:
                 return False
-            self._abort_unlocked(ident)
+            if item["state"] == "finishing":
+                # The verifier owns the open file until it exits. Never unlink
+                # or close it underneath that worker.
+                item["cancelled"].set()
+            else:
+                self._abort_unlocked(ident)
             return True
 
     def finish(self, ident: str, user: str) -> dict:
@@ -244,16 +285,20 @@ class UploadQueue:
             if item["offset"] != item["size"]:
                 raise ValueError("не все блоки получены")
             item["state"] = "finishing"
-            try:
+            item["cancelled"] = threading.Event()
+        try:
+            # Only one full-file verifier at a time; no queue mutex while
+            # reading the PC copy. Uploads can continue during verification.
+            with self._verify_slot:
+                if item["cancelled"].is_set():
+                    raise ValueError("проверка отменена")
                 item["stream"].close()
                 sha = item["shaobj"].hexdigest()
-                # Прочитать копию непосредственно с ПК, чтобы подтвердить
-                # целостность SMB-записи; никаких буферов всего файла на сервере.
                 remote_hash = hashlib.sha256()
                 remote_size = 0
                 with self._open_source(item["tmp"]) as inp:
                     while True:
-                        chunk = inp.read(CHUNK_MAX)
+                        chunk = self._verify_read(item, inp)
                         if not chunk:
                             break
                         remote_size += len(chunk)
@@ -262,28 +307,34 @@ class UploadQueue:
                         remote_hash.update(chunk)
                 if remote_size != item["size"] or remote_hash.hexdigest() != sha:
                     raise OSError("файл на ПК не прошёл проверку SHA-256")
-                if self.writer.local:
-                    os.utime(item["tmp"], (item["mtime"], item["mtime"]))
-                    os.rename(item["tmp"], item["target"])
-                else:
-                    self.writer._smb.utime(item["tmp"], times=(item["mtime"], item["mtime"]), **self.writer._kw)
-                    self.writer._smb.rename(item["tmp"], item["target"], **self.writer._kw)
-                item["promoted"] = True
-                manifest = {key: item[key] for key in ("id", "user", "name", "folder", "size", "mtime", "created")}
-                manifest.update({"sha": sha,
-                                 "staged": f"{UPLOAD_PREFIX}/{ident}/{item['name']}",
-                                 "state": "ready"})
-                manifest_path = (item["parent"] / "manifest.json" if self.writer.local
-                                 else item["parent"] + "\\manifest.json")
-                self._write_json(manifest_path, manifest)
-                self.active.pop(ident, None)
-                self.received[ident] = manifest
-                self.defer_scan()  # A large verification can outlast the grace period.
-                self.last_refresh = time.monotonic()
-                return dict(manifest)
-            except BaseException:
+                # Publish only a verified file, atomically with queue/catalogue
+                # state. Cancellation and publication are serialized by mu.
+                with self.mu:
+                    if item["cancelled"].is_set():
+                        raise ValueError("проверка отменена")
+                    if self.writer.local:
+                        os.utime(item["tmp"], (item["mtime"], item["mtime"]))
+                        os.rename(item["tmp"], item["target"])
+                    else:
+                        self.writer._smb.utime(item["tmp"], times=(item["mtime"], item["mtime"]), **self.writer._kw)
+                        self.writer._smb.rename(item["tmp"], item["target"], **self.writer._kw)
+                    item["promoted"] = True
+                    manifest = {key: item[key] for key in ("id", "user", "name", "folder", "size", "mtime", "created")}
+                    manifest.update({"sha": sha,
+                                     "staged": f"{UPLOAD_PREFIX}/{ident}/{item['name']}",
+                                     "state": "ready"})
+                    manifest_path = (item["parent"] / "manifest.json" if self.writer.local
+                                     else item["parent"] + "\\manifest.json")
+                    self._write_json(manifest_path, manifest)
+                    self.active.pop(ident, None)
+                    self.received[ident] = manifest
+                    self.defer_scan()
+                    self.last_refresh = time.monotonic()
+                    return dict(manifest)
+        except BaseException:
+            with self.mu:
                 self._abort_unlocked(ident)
-                raise
+            raise
 
     def _read_manifest(self, ident):
         parent, _, _ = self._roots(ident, "x.jpg")
