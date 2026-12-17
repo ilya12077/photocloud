@@ -2,6 +2,8 @@ name: Build PhotoCloud Share
 on:
   push:
     paths: ['android-share/**']
+  pull_request:
+    paths: ['android-share/**', '.github/workflows/android-share.yml']
   workflow_dispatch:
 permissions:
   contents: read
