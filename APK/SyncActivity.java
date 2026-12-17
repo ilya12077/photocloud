@@ -139,33 +139,114 @@ public final class SyncActivity extends Activity {
         List<String> options=new ArrayList<>(albums.keySet());
         for(String p:prefs.getStringSet("folders",Collections.emptySet()))if(!options.contains(p))options.add(p);
         if(options.isEmpty()){toast("Нет доступных папок. Проверьте разрешения.");return;}
-        String[] titles=new String[options.size()];
-        for(int i=0;i<titles.length;i++){
-            String p=options.get(i);
-            titles[i]=p+"  ·  "+albums.getOrDefault(p,0)+"\n"+
-                (prefs.contains("to:"+p)?"→ "+destination(p):"Не выбрана");
+        FolderTiles tiles=new FolderTiles(options);
+        GridView grid=new GridView(this);
+        grid.setNumColumns(GridView.AUTO_FIT);
+        grid.setColumnWidth(dp(128));
+        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        grid.setHorizontalSpacing(dp(8));
+        grid.setVerticalSpacing(dp(8));
+        grid.setPadding(dp(12),dp(10),dp(12),dp(10));
+        grid.setAdapter(tiles);
+        grid.setOnItemClickListener((parent,view,i,id)->tiles.destinationDialog(options.get(i)));
+        AlertDialog picker=new AlertDialog.Builder(this).setTitle("Папки телефона")
+            .setView(grid).setPositiveButton("Готово",null).create();
+        picker.setOnDismissListener(d->{if(tiles.changed&&!closed)startScan(false);});
+        picker.show();
+    }
+    private final class FolderTile extends LinearLayout {
+        final TextView count, path, parentPath, target;
+        final CheckBox check;
+        FolderTile(){
+            super(SyncActivity.this);
+            setOrientation(VERTICAL);
+            setPadding(dp(10),dp(6),dp(10),dp(10));
+            LinearLayout header=new LinearLayout(getContext());
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            count=line(14,1);
+            header.addView(count,new LinearLayout.LayoutParams(0,-2,1));
+            check=new CheckBox(getContext());
+            check.setFocusable(false);
+            check.setClickable(false);
+            check.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            header.addView(check);
+            addView(header);
+            path=line(15,2);
+            path.setTypeface(Typeface.DEFAULT_BOLD);
+            path.setGravity(Gravity.CENTER_VERTICAL);
+            addView(path,new LinearLayout.LayoutParams(-1,0,1));
+            parentPath=line(12,1);
+            parentPath.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            parentPath.setTextColor(0xFFBBC1C8);
+            addView(parentPath);
+            target=line(13,1);
+            addView(target);
         }
-        new AlertDialog.Builder(this).setTitle("Папки телефона")
-            .setItems(titles,(d,i)->destinationDialog(options.get(i)))
-            .setNegativeButton("Готово",null).show();
+        TextView line(int size,int lines){
+            TextView t=new TextView(getContext());
+            t.setTextSize(size);
+            t.setMaxLines(lines);
+            t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            return t;
+        }
+        @Override protected void onMeasure(int width,int height){
+            int side=MeasureSpec.getSize(width);
+            super.onMeasure(width,MeasureSpec.makeMeasureSpec(side,MeasureSpec.EXACTLY));
+        }
+        void bind(String p){
+            boolean on=prefs.contains("to:"+p);
+            int accent=on?0xFFFFB74D:0xFFBBC1C8;
+            android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+            bg.setCornerRadius(dp(14));
+            bg.setColor(on?0xFF332A1E:0xFF202328);
+            bg.setStroke(dp(on?2:1),on?accent:0xFF40454C);
+            setBackground(bg);
+            check.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));
+            check.setChecked(on);
+            count.setTextColor(accent);
+            count.setText("Файлов: "+albums.getOrDefault(p,0));
+            path.setTextColor(Color.WHITE);
+            String full=p.replaceAll("/+$","");
+            int cut=full.lastIndexOf('/')+1;
+            path.setText(cut==0?p:full.substring(cut));
+            parentPath.setText(full.substring(0,cut));
+            parentPath.setVisibility(cut==0?GONE:VISIBLE);
+            target.setTextColor(accent);
+            target.setText(on?"→ "+destination(p):"Не выбрана");
+            setContentDescription(p+", "+count.getText()+", "+(on?"Выбрана, ":"")+target.getText());
+        }
+    }
+    private final class FolderTiles extends BaseAdapter {
+        final List<String> options;
+        boolean changed;
+        FolderTiles(List<String> options){this.options=options;}
+        public int getCount(){return options.size();}
+        public String getItem(int i){return options.get(i);}
+        public long getItemId(int i){return i;}
+        public View getView(int i,View recycled,ViewGroup parent){
+            FolderTile tile=recycled==null?new FolderTile():(FolderTile)recycled;
+            tile.bind(getItem(i));
+            return tile;
+        }
+        private void destinationDialog(String p){
+            EditText dest=new EditText(SyncActivity.this);
+            dest.setSingleLine(true);dest.setHint("Корень архива");
+            dest.setText(prefs.getString("to:"+p,p.replaceAll("/+$","")));
+            new AlertDialog.Builder(SyncActivity.this).setTitle("Папка в архиве").setMessage(p+"\n\nПуть в архиве. Оставьте пустой для корня.")
+                .setView(dest).setPositiveButton("Включить",(d,i)->save(p,dest.getText().toString().trim()))
+                .setNeutralButton("Отключить",(d,i)->save(p,null)).setNegativeButton("Отмена",null).show();
+        }
+        private void save(String p,String dest){
+            Set<String> selected=new HashSet<>(prefs.getStringSet("folders",Collections.emptySet()));
+            if(dest==null)selected.remove(p);else selected.add(p);
+            prefs.edit().putString("to:"+p,dest).putStringSet("folders",selected).apply();
+            changed=true;
+            notifyDataSetChanged();
+        }
     }
     private String destination(String p){
         String s=prefs.getString("to:"+p,"");
         return s.isEmpty()?"Корень архива":s;
-    }
-    private void destinationDialog(String p){
-        EditText dest=new EditText(this);
-        dest.setSingleLine(true);dest.setHint("Корень архива");
-        dest.setText(prefs.getString("to:"+p,p.replaceAll("/+$","")));
-        new AlertDialog.Builder(this).setTitle(p).setMessage("Папка в архиве. Оставьте пустой для корня.")
-            .setView(dest).setPositiveButton("Включить",(d,i)->save(p,dest.getText().toString().trim()))
-            .setNeutralButton("Отключить",(d,i)->save(p,null)).setNegativeButton("Отмена",null).show();
-    }
-    private void save(String p,String dest){
-        Set<String> selected=new HashSet<>(prefs.getStringSet("folders",Collections.emptySet()));
-        if(dest==null)selected.remove(p);else selected.add(p);
-        prefs.edit().putString("to:"+p,dest).putStringSet("folders",selected).apply();
-        startScan(false);
     }
     private void startScan(boolean force){
         if(busy||closed)return;
