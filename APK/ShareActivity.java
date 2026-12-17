@@ -1,6 +1,15 @@
 package ru.photocloud.share;
 
 import android.app.Activity;
+import androidx.credentials.CredentialManager;
+import androidx.credentials.CredentialManagerCallback;
+import androidx.credentials.GetCredentialRequest;
+import androidx.credentials.GetCredentialResponse;
+import androidx.credentials.GetPublicKeyCredentialOption;
+import androidx.credentials.PublicKeyCredential;
+import androidx.credentials.exceptions.GetCredentialException;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewFeature;
 import android.content.*;
@@ -127,6 +136,45 @@ public final class ShareActivity extends Activity {
         }, "PhotoCloudUpdates").start();
     }
 
+    private android.os.CancellationSignal loginRequest;
+
+    private void requestPasskey(String json, JavaScriptReplyProxy reply) {
+        if (loginRequest != null) {
+            reply.postMessage("Busy");
+            return;
+        }
+        try {
+            org.json.JSONObject opts = new org.json.JSONObject(json);
+            if (!"photocloud.bestserverever.ru".equals(opts.getString("rpId"))
+                    || !"required".equals(opts.getString("userVerification"))
+                    || !opts.getString("challenge").matches("[A-Za-z0-9_-]{22,256}")) {
+                reply.postMessage("InvalidRequest");
+                return;
+            }
+            GetCredentialRequest request = new GetCredentialRequest.Builder()
+                .addCredentialOption(new GetPublicKeyCredentialOption(json)).build();
+            loginRequest = new android.os.CancellationSignal();
+            CredentialManager.create(this).getCredentialAsync(this, request, loginRequest,
+                getMainExecutor(), new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                    private void finishRequest(String value) {
+                        loginRequest = null;
+                        if (!isDestroyed() && !isFinishing()) reply.postMessage(value);
+                    }
+                    @Override public void onResult(GetCredentialResponse result) {
+                        if (result.getCredential() instanceof PublicKeyCredential) {
+                            finishRequest(((PublicKeyCredential) result.getCredential()).getAuthenticationResponseJson());
+                        } else finishRequest("UnexpectedCredential");
+                    }
+                    @Override public void onError(GetCredentialException error) {
+                        finishRequest(error.getClass().getSimpleName());
+                    }
+                });
+        } catch (Exception e) {
+            loginRequest = null;
+            reply.postMessage(e.getClass().getSimpleName());
+        }
+    }
+
     private void open() {
         checkForUpdate();
         web = new WebView(this);
@@ -187,6 +235,14 @@ public final class ShareActivity extends Activity {
                 return true;
             }
         });
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(web, "PhotoCloudLogin",
+                Collections.singleton("https://photocloud.bestserverever.ru"),
+                (view, message, origin, mainFrame, reply) -> {
+                    if (mainFrame && trusted(view.getUrl()) && message.getType() == 0)
+                        requestPasskey(message.getData(), reply);
+                });
+        }
         web.loadUrl(HOME);
     }
 
@@ -243,6 +299,7 @@ public final class ShareActivity extends Activity {
 
     @Override protected void onDestroy() {
         if(picker!=null) { picker.onReceiveValue(null); picker=null; }
+        if (loginRequest != null) loginRequest.cancel();
         if(web!=null) web.destroy();
         super.onDestroy();
     }
