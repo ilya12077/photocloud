@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.29"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.30"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog==7.1.1"), ("httpx", "httpx==0.29.0"), ("PIL", "pillow==13.0.0"), ("cryptography", "cryptography==50.0.2"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -1167,10 +1167,14 @@ def watch_archive(app):
 
 def action_styles(root):
     style = ttk.Style(root)
-    # Native Windows button backgrounds ignore ttk colours. Keep the system
-    # theme for other widgets and use a tintable border only for these actions.
-    if "Action.border" not in style.element_names():
-        style.element_create("Action.border", "from", "clam", "border")
+    if Image is None or ImageTk is None:
+        return  # Keep native TButton rendering until Pillow is installed.
+    from PIL import ImageDraw
+    radius = max(3, round(root.winfo_fpixels("3p")))
+    edge = radius + 1
+    side = edge * 2 + 1
+    if not hasattr(root, "_action_images"):
+        root._action_images = []
     base = root.winfo_rgb(style.lookup("TFrame", "background") or root.cget("background"))
     for name, colour, ink in (("Gallery.TButton", "#16ad59", "#104d2d"),
                               ("Remove.TButton", "#e73535", "#861c23")):
@@ -1179,17 +1183,29 @@ def action_styles(root):
         def tint(alpha):
             return "#" + "".join(f"{round((a + (b-a)*alpha)/257):02x}" for a, b in zip(base, rgb))
 
+        # Scale only the centre and straight edges. Supersample the corners.
+        def face(fill, outline):
+            n = side * 4
+            image = Image.new("RGBA", (n, n))
+            ImageDraw.Draw(image).rounded_rectangle(
+                (0, 0, n-1, n-1), radius=radius*4, width=4,
+                fill=tint(fill), outline=tint(outline))
+            photo = ImageTk.PhotoImage(image.resize((side, side), Image.Resampling.LANCZOS), master=root)
+            root._action_images.append(photo)
+            return photo
+
+        element = name + ".surface"
+        if element not in style.element_names():
+            style.element_create(element, "image", face(.16, .43),
+                                 ("disabled", face(.07, .22)), ("pressed", face(.35, .72)),
+                                 ("active", face(.25, .6)), ("focus", face(.16, .8)),
+                                 border=edge, padding=1, sticky="nswe")
         label = ("Button.label", {"sticky": "nswe"})
         padding = ("Button.padding", {"sticky": "nswe", "children": [label]})
         focus = ("Button.focus", {"sticky": "nswe", "children": [padding]})
-        style.layout(name, [("Action.border", {"sticky": "nswe", "children": [focus]})])
-        style.configure(name, foreground=ink, bordercolor=tint(.48), relief="flat",
-                        padding=(4, 2), anchor="center", borderwidth=1)
-        fills = [("disabled", tint(.07)), ("pressed", tint(.35)),
-                 ("active", tint(.25)), ("!disabled", tint(.16))]
-        style.map(name, background=fills, lightcolor=fills, darkcolor=fills,
-                  foreground=[("disabled", "#797979"), ("!disabled", ink)],
-                  bordercolor=[("disabled", tint(.18)), ("focus", ink), ("active", tint(.75))])
+        style.layout(name, [(element, {"sticky": "nswe", "children": [focus]})])
+        style.configure(name, foreground=ink, padding=(4, 2), anchor="center")
+        style.map(name, foreground=[("disabled", "#797979"), ("!disabled", ink)])
 
 
 class App:
