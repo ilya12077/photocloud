@@ -55,6 +55,40 @@ class DirectUploadTests(unittest.TestCase):
         finally:
             db.con.close()
 
+    def test_background_scan_yields_to_chunk_without_publishing_partial_list(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+
+        for i in range(6):
+            self.upload(f"{i}.jpg")
+        active = self.queue.start("admin", "video.mp4", "", 4, 1700000000)
+        self.queue._foreground_at = 0
+        received = self.queue.received.copy()
+        reading, waiting = threading.Event(), threading.Event()
+        read, signal = self.queue._read_manifest, self.queue.defer_scan
+
+        def slow_read(ident):
+            reading.set()
+            self.assertTrue(waiting.wait(5))
+            return read(ident)
+
+        def writer_waiting():
+            signal()
+            waiting.set()
+
+        with patch.object(self.queue, "_read_manifest", side_effect=slow_read) as probe, \
+                patch.object(self.queue, "defer_scan", side_effect=writer_waiting), \
+                ThreadPoolExecutor(2) as pool:
+            scan = pool.submit(self.queue.verified_list, interruptible=True)
+            self.assertTrue(reading.wait(5))
+            self.assertEqual(self.queue.chunk(active["id"], "admin", 0, b"data"), 4)
+            self.assertIsNone(scan.result(5))
+            self.assertEqual(probe.call_count, 1)
+        self.assertEqual(self.queue.received, received)
+        self.queue.finish(active["id"], "admin")
+        self.assertEqual(len(self.queue.verified_list()), 7)
+
     def test_uploaded_video_is_seekable_at_end(self):
         content = b"start" + b"x" * (5 * 1024 * 1024) + b"moov-at-end"
         ident, item = self.upload("clip.mp4", content)

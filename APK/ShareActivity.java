@@ -173,16 +173,11 @@ public final class ShareActivity extends Activity {
                     if (isFinishing() || isDestroyed()) return;
                     new android.app.AlertDialog.Builder(this)
                         .setTitle("Обновление PhotoCloud")
-                        .setMessage("Доступна сборка " + version + ". Скачать APK с GitHub через браузер?")
+                        .setMessage("Доступна сборка " + version + ". Скачать и установить обновление?")
                         .setNegativeButton("Позже", null)
-                        .setPositiveButton("Скачать", (dialog, which) -> {
-                            Uri url = Uri.parse("https://github.com/ilya12077/photocloud/releases/download/android-v"
-                                    + version + "/PhotoCloud.apk");
-                            try { startActivity(new Intent(Intent.ACTION_VIEW, url)); }
-                            catch (ActivityNotFoundException e) {
-                                Toast.makeText(this, "Не удалось открыть браузер", Toast.LENGTH_LONG).show();
-                            }
-                        }).show();
+                        .setPositiveButton("Обновить", (dialog, which) ->
+                            startActivity(new Intent(this, UpdateActivity.class).putExtra("version", version)))
+                        .show();
                 });
             } catch (Exception e) {
                 android.util.Log.d("PhotoCloud", "Update check unavailable: " + e.getClass().getSimpleName());
@@ -230,6 +225,7 @@ public final class ShareActivity extends Activity {
     }
 
     private void open() {
+        UpdateActivity.clearOld(this, false);
         checkForUpdate();
         web = new WebView(this);
         // Keep fixed HTML controls inside the safe area by sizing the whole WebView.

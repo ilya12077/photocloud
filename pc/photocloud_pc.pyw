@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.27"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.28"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog==7.1.1"), ("httpx", "httpx==0.29.0"), ("PIL", "pillow==13.0.0"), ("cryptography", "cryptography==50.0.2"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -1194,7 +1194,6 @@ class App:
         self.upload_by_id = {}
         self.marked_uploads = {}
         self._marked_preview_img = None
-        self._uploads_known = None
         self._up_refreshing = False
         self._marks_refreshing = False
         self.up_thumbs = {}                     # миниатюры загруженных фото по ID
@@ -1644,11 +1643,6 @@ class App:
         self.up_asked.difference_update(self.up_no_thumb)
         self.up_no_thumb.clear()
         self.up_asked.intersection_update(present)
-        initial = self._uploads_known is None
-        all_ids = {item["id"] for item in items}
-        if not initial and all_ids - self._uploads_known:
-            self.root.bell()
-        self._uploads_known = all_ids
         n = len(self.upload_items)
         self.nb.tab(self.upload_tab, text=f"Загруженные ({n})" if n else "Загруженные")
         self.up_tree.delete(*self.up_tree.get_children())

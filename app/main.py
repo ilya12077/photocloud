@@ -649,6 +649,8 @@ _android_oauth: dict[str, tuple[str, float]] = {}
 
 
 def _remember_android(request: Request, provider: str, state: str) -> None:
+    if S.public_url != "https://photocloud.bestserverever.ru":
+        return
     if "; wv)" not in request.headers.get("user-agent", ""):
         return
     now = time.monotonic()
@@ -2172,8 +2174,12 @@ async def upload_chunk(request: Request, ident: str, s: Session = Depends(requir
         if len(data) > CHUNK_MAX:
             raise HTTPException(413, "блок больше 4 194 304 Б (≈ 4,19 МБ)")
     try:
+        started = time.monotonic()
         offset = await run_in_threadpool(upload_queue.chunk, ident, s.user,
                                           int(offset_str), bytes(data))
+        elapsed = time.monotonic() - started
+        if elapsed > 5:
+            log.warning("Загрузка %s, запись блока: %.1f с", ident, elapsed)
     except ValueError as e:
         raise HTTPException(409, str(e)) from None
     except Exception as e:
@@ -2191,7 +2197,11 @@ async def upload_finish(ident: str, request: Request, s: Session = Depends(requi
         raise HTTPException(409, "ПК выключился. Включите компьютер и повторите загрузку.")
     try:
         # Результат 200 только после записи и проверки файла на самом ПК.
+        started = time.monotonic()
         item = await on_pc(upload_queue.finish, ident, s.user, timeout=3600)
+        elapsed = time.monotonic() - started
+        if elapsed > 5:
+            log.warning("Загрузка %s, завершение и проверка SHA-256: %.1f с", ident, elapsed)
     except Exception as e:
         temporary = is_connection_error(e)
         if not (temporary or isinstance(e, (ValueError, OSError))):
@@ -2202,8 +2212,6 @@ async def upload_finish(ident: str, request: Request, s: Session = Depends(requi
     await run_in_threadpool(pending_catalogue.remember, [item])
     _queue_upload_previews([item])
     audit("upload_finished", s.user, ip_of(request), f"{item['name']} -> {item['folder']}")
-    bg(ha.notify("upload_received", f"PhotoCloud: файл «{clean(item['name'], 100)}» принят на ПК. "
-                 "Ожидает переноса в галерею.", dedupe_s=5))
     return no_store(JSONResponse({"ok":True,"id":ident,"state":item["state"]}))
 
 
@@ -2240,7 +2248,9 @@ _pending_refresh_at = 0.0
 def _sync_pending():
     # Keep catalogue and manifest mutations in the same lock order.
     with upload_queue.mu:
-        items = upload_queue.verified_list()
+        items = upload_queue.verified_list(interruptible=True)
+        if items is None:
+            return None
         for item in items:
             rows = db.run("SELECT sha,destination FROM upload_receipts WHERE id=?", (item["id"],))
             if rows and rows[0][0] == item["sha"]:
@@ -2257,10 +2267,11 @@ async def _refresh_pending_catalogue(force=False):
     if not await PC.is_up():
         raise ConnectionError("pc")
     async with _pending_refresh_lock:
-        if force or time.monotonic() - _pending_refresh_at > 15:
+        if not upload_queue.scan_deferred() and (force or time.monotonic() - _pending_refresh_at > 15):
             items = await on_pc(_sync_pending, timeout=120)
-            _pending_refresh_at = time.monotonic()
-            return items
+            if items is not None:
+                _pending_refresh_at = time.monotonic()
+                return items
         return await run_in_threadpool(pending_catalogue.items)
 
 

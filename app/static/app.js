@@ -443,13 +443,14 @@ function mergePending(base, items) {
 }
 
 async function refreshPendingGallery() {
+  if (UP.busy) return;
   if (!st.baseLib || st.me?.role !== 'admin' || $('main').hidden || !$('viewer').hidden || SEL.on) return;
   const seq = ++st.pendingSeq;
   try {
     const r = await api('/api/upload/list', {poll: true, timeout: 15000});
     if (!r.ok) return;
     const data = await r.json();
-    if (seq !== st.pendingSeq || !st.baseLib || $('main').hidden || !$('viewer').hidden || SEL.on) return;
+    if (UP.busy || seq !== st.pendingSeq || !st.baseLib || $('main').hidden || !$('viewer').hidden || SEL.on) return;
     const items = data.items || [];
     const key = JSON.stringify(items.map(x => [x.id,x.sha,x.folder,x.name,x.size,x.mtime,x.date,x.flags,x.live,x.info_ready,x.delete_at,x.hidden,x.hidden_here,x.starred,x.group,x.cover]));
     if (key === st.pendingKey) return;
@@ -590,11 +591,12 @@ async function upLoadFolders() {
 }
 $('up-recheck').addEventListener('click', () => upLoadFolders());
 async function upLoadPending() {
-  if ($('up-modal').hidden) return;
+  if (UP.busy || $('up-modal').hidden) return;
   try {
     const r = await api('/api/upload/list');
     if (!r.ok) return;
     const data = await r.json();
+    if (UP.busy || $('up-modal').hidden) return;
     const container = $('up-pending');
     container.replaceChildren();
     const items = data.items || [];
@@ -613,7 +615,7 @@ async function upLoadPending() {
         if (attempt >= delays.length) { thumb.title = 'Эскиз недоступен'; return; }
         const delay = delays[attempt++];
         setTimeout(() => {
-          if (!row.isConnected || $('up-modal').hidden) return;
+          if (UP.busy || !row.isConnected || $('up-modal').hidden) return;
           image.src = url + '&retry=' + Date.now();
         }, delay);
       };
@@ -913,6 +915,7 @@ async function upUpload() {
     $('up-status').textContent = 'За раз можно проверить не более 3000 файлов.';
     return;
   }
+  ++st.pendingSeq; // Ignore a gallery poll already in flight.
   UP.busy = true; UP.abort = ctrl; UP.done = 0;
   UP.folderEdited = true;
   upResetResult();
@@ -1021,8 +1024,6 @@ async function upUpload() {
       refreshPendingGallery();
     }
     upShowResult(UP.done, skips.length, errors, ctrl.signal.aborted);
-    // Принятые файлы сохраняются, а список обновляется без перехода в режим загрузки.
-    if (UP.done) { upLoadPending(); refreshPendingGallery(); }
   }
 }
 $('up-submit').addEventListener('click', upUpload);
@@ -1137,7 +1138,7 @@ async function poll(delay) {
   } else banner(null);
 
   if (ix.v && !st.lib && !st.libPromise) await loadLibrary();
-  else if (ix.v && st.lib && ix.v !== st.lib.v && ix.state !== 'building') {
+  else if (!UP.busy && ix.v && st.lib && ix.v !== st.lib.v && ix.state !== 'building') {
     // молча обновляем, только если пользователь ещё не начал листать
     if (window.scrollY < 50 && $('viewer').hidden && !SEL.on && Date.now() > L.calmUntil) await loadLibrary();
     else if (!st.newVersion) { st.newVersion = ix.v; next = 100; }

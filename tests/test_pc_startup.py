@@ -178,13 +178,13 @@ class UploadedFilesStartupTests(unittest.TestCase):
         self.assertIsNone(app._up_active_id)
         app._up_selection_changed.assert_called_once_with()
 
-    def test_startup_uploads_are_silent_and_new_uploads_ring(self):
+    def test_startup_and_new_uploads_are_silent(self):
         api = self.module["App"]
         mock_root = Mock()
         object_under_test = SimpleNamespace(
             _up_refreshing=True, up_tree=Mock(),
             root=mock_root, upload_tab=Mock(), nb=Mock(), up_canvas=Mock(),
-            upload_items=[], upload_by_id={}, _uploads_known=None,
+            upload_items=[], upload_by_id={},
             _up_active_id=None, up_thumbs={}, up_asked=set(), up_no_thumb=set(),
             up_gen=1, _up_layout=Mock(), _up_render=Mock(),
             _up_selection_changed=Mock(), up_status=Mock(), marked_uploads={}, _marked_show=Mock())
@@ -199,7 +199,6 @@ class UploadedFilesStartupTests(unittest.TestCase):
             self.assertEqual(object_under_test.upload_items, loaded)
             object_under_test._marked_show.assert_called_once_with([marked])
             self.assertEqual(set(object_under_test.upload_by_id), {loaded[0]["id"]})
-            self.assertEqual(object_under_test._uploads_known, {loaded[0]["id"], marked["id"]})
             mock_root.after.assert_not_called()
             shown.assert_not_called()
             mock_root.bell.assert_not_called()
@@ -207,7 +206,8 @@ class UploadedFilesStartupTests(unittest.TestCase):
             mock_root.bell.assert_not_called()
             new_file = dict(loaded[0], id="2" * 32, name="new.jpg")
             api._up_show(object_under_test, loaded + [new_file], [], "")
-            mock_root.bell.assert_called_once_with()
+            mock_root.bell.assert_not_called()
+            object_under_test.nb.tab.assert_called_with(object_under_test.upload_tab, text="Загруженные (2)")
             mock_root.after.assert_not_called()
             shown.assert_not_called()
 

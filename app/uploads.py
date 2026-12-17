@@ -91,6 +91,14 @@ class UploadQueue:
         self.received = {}
         self.last_refresh = 0.0
         self.done = {}
+        self._foreground_at = float("-inf")
+
+    def defer_scan(self):
+        # Writers signal before waiting on mu, so an ongoing scan can yield.
+        self._foreground_at = time.monotonic()
+
+    def scan_deferred(self):
+        return time.monotonic() - self._foreground_at < 15
 
     def _validate_id(self, ident):
         if not isinstance(ident, str) or not ID_PATTERN.fullmatch(ident):
@@ -143,6 +151,7 @@ class UploadQueue:
             mtime = time.time()
         if not self.writer.enabled:
             raise ConnectionError("папка Restored недоступна для записи")
+        self.defer_scan()
         with self.mu:
             # Брошенные браузером передачи: закрыть SMB-файлы через 30 минут
             # отсутствия блоков. Удаляем только частичные файлы на ПК.
@@ -175,6 +184,7 @@ class UploadQueue:
     def chunk(self, ident: str, user: str, offset: int, data: bytes) -> int:
         if not data or len(data) > CHUNK_MAX or type(offset) is not int:
             raise ValueError("неверный блок передачи")
+        self.defer_scan()
         with self.mu:
             item = self.active.get(ident)
             if not item or item["user"] != user or item["state"] != "uploading":
@@ -226,6 +236,7 @@ class UploadQueue:
             return True
 
     def finish(self, ident: str, user: str) -> dict:
+        self.defer_scan()
         with self.mu:
             item = self.active.get(ident)
             if not item or item["user"] != user or item["state"] != "uploading":
@@ -267,6 +278,7 @@ class UploadQueue:
                 self._write_json(manifest_path, manifest)
                 self.active.pop(ident, None)
                 self.received[ident] = manifest
+                self.defer_scan()  # A large verification can outlast the grace period.
                 self.last_refresh = time.monotonic()
                 return dict(manifest)
             except BaseException:
@@ -302,16 +314,18 @@ class UploadQueue:
         except (TypeError, KeyError, ValueError, json.JSONDecodeError):
             return None
 
-    def _list_received(self, strict=False):
+    def _list_received(self, strict=False, interruptible=False):
         try:
-            return self._scan_received(strict)
+            return self._scan_received(strict, interruptible)
         except ConnectionError as exc:
             if (not exc.__cause__ or not _is_credit_error(exc.__cause__) or self.active
                     or not self.writer.reconnect_uploads()):
                 raise
-            return self._scan_received(strict)
+            return self._scan_received(strict, interruptible)
 
-    def _scan_received(self, strict):
+    def _scan_received(self, strict, interruptible=False):
+        if interruptible and self.scan_deferred():
+            return None
         if self.writer.local:
             base = self.writer.storage.root / "Restored" / UPLOAD_PREFIX
             if not base.exists():
@@ -330,6 +344,8 @@ class UploadQueue:
             raise ValueError("неполный список загрузок")
         result = []
         for ident in names[:UPLOAD_MAX]:
+            if interruptible and self.scan_deferred():
+                return None  # A partial scan must never replace a complete catalogue.
             if ID_PATTERN.fullmatch(ident):
                 item = self._read_manifest(ident)
                 if item:
@@ -347,10 +363,12 @@ class UploadQueue:
                     result.append(item)
         return result
 
-    def verified_list(self):
+    def verified_list(self, interruptible=False):
         # Не заменять прежний список при неполном SMB-обходе.
         with self.mu:
-            items = self._list_received(strict=True)
+            items = self._list_received(strict=True, interruptible=interruptible)
+            if items is None:
+                return None
             self.received = {item["id"]: item for item in items}
             self.last_refresh = time.monotonic()
             return items
@@ -391,6 +409,7 @@ class UploadQueue:
         Максимальный размер учитывает все экземпляры имени в одной папке.
         """
         existing = {}
+        self.defer_scan()
         items = self.list(("ready",))
         with self.mu:
             items.extend(dict(x) for x in self.active.values())

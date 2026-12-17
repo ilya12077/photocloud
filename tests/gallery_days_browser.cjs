@@ -110,6 +110,12 @@ const assert=require('node:assert/strict');
  // Network failure before duplicate checking must preserve the entire selection.
  await page.route('**/api/upload/check', route=>route.abort('failed'));
  await page.locator('#up-submit').click();
+ await page.locator('#up-exif-yes').waitFor();
+ assert(await page.evaluate(async () => {
+   const before=st.pendingSeq;
+   await Promise.all([refreshPendingGallery(),upLoadPending()]);
+   return UP.busy && st.pendingSeq===before;
+ }));
  await confirmExif(17);
  await page.waitForFunction(()=>!UP.busy && !$('up-result').hidden);
  assert.equal(await page.evaluate(()=>UP.files.length),17);
