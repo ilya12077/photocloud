@@ -66,7 +66,6 @@ public final class SyncActivity extends Activity {
     }
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         LinearLayout panel=new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setOnApplyWindowInsetsListener((v,i)->{
