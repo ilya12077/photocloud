@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.30"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.31"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog==7.1.1"), ("httpx", "httpx==0.29.0"), ("PIL", "pillow==13.0.0"), ("cryptography", "cryptography==50.0.2"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -1172,7 +1172,9 @@ def action_styles(root):
     from PIL import ImageDraw
     radius = max(3, round(root.winfo_fpixels("3p")))
     edge = radius + 1
-    side = edge * 2 + 1
+    # Tk tiles the centre and the edges. A one-pixel centre costs thousands
+    # of image draws per button on Windows. Keep a wide reusable centre.
+    width, height = edge * 2 + 128, edge * 2 + 24
     if not hasattr(root, "_action_images"):
         root._action_images = []
     base = root.winfo_rgb(style.lookup("TFrame", "background") or root.cget("background"))
@@ -1180,26 +1182,25 @@ def action_styles(root):
                               ("Remove.TButton", "#e73535", "#861c23")):
         rgb = root.winfo_rgb(colour)
 
-        def tint(alpha):
-            return "#" + "".join(f"{round((a + (b-a)*alpha)/257):02x}" for a, b in zip(base, rgb))
+        def tint(alpha, target=rgb):
+            return "#" + "".join(f"{round((a + (b-a)*alpha)/257):02x}" for a, b in zip(base, target))
 
         # Scale only the centre and straight edges. Supersample the corners.
         def face(fill, outline):
-            n = side * 4
-            image = Image.new("RGBA", (n, n))
+            image = Image.new("RGBA", (width * 4, height * 4))
             ImageDraw.Draw(image).rounded_rectangle(
-                (0, 0, n-1, n-1), radius=radius*4, width=4,
-                fill=tint(fill), outline=tint(outline))
-            photo = ImageTk.PhotoImage(image.resize((side, side), Image.Resampling.LANCZOS), master=root)
+                (0, 0, width*4-1, height*4-1), radius=radius*4, width=4,
+                fill=tint(fill), outline=tint(outline, (0, 0, 0)))
+            photo = ImageTk.PhotoImage(image.resize((width, height), Image.Resampling.LANCZOS), master=root)
             root._action_images.append(photo)
             return photo
 
         element = name + ".surface"
         if element not in style.element_names():
-            style.element_create(element, "image", face(.16, .43),
-                                 ("disabled", face(.07, .22)), ("pressed", face(.35, .72)),
-                                 ("active", face(.25, .6)), ("focus", face(.16, .8)),
-                                 border=edge, padding=1, sticky="nswe")
+            style.element_create(element, "image", face(.16, .15),
+                                 ("disabled", face(.07, .09)), ("pressed", face(.35, .35)),
+                                 ("active", face(.25, .25)), ("focus", face(.16, .5)),
+                                 border=edge, padding=1, width=1, height=1, sticky="nswe")
         label = ("Button.label", {"sticky": "nswe"})
         padding = ("Button.padding", {"sticky": "nswe", "children": [label]})
         focus = ("Button.focus", {"sticky": "nswe", "children": [padding]})
