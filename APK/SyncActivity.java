@@ -180,31 +180,52 @@ public final class SyncActivity extends Activity {
         refreshViews();updateActions();
     }
     private void pick(){
+        if(busy||closed||prefs==null||isFinishing()||isDestroyed())return;
         List<String> options=new ArrayList<>(albums.keySet());
         for(String p:prefs.getStringSet("folders",Collections.emptySet()))if(!options.contains(p))options.add(p);
         if(options.isEmpty()){toast("Нет доступных папок. Проверьте разрешения.");return;}
-        FolderTiles tiles=new FolderTiles(options);
-        GridView grid=new GridView(this);
-        grid.setNumColumns(GridView.AUTO_FIT);
-        grid.setColumnWidth(dp(128));
-        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-        grid.setHorizontalSpacing(dp(8));
-        grid.setVerticalSpacing(dp(8));
-        grid.setPadding(dp(12),dp(10),dp(12),dp(10));
-        grid.setAdapter(tiles);
-        grid.setOnItemClickListener((parent,view,i,id)->tiles.destinationDialog(options.get(i)));
+        FolderTiles tiles=new FolderTiles();
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout content=new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(12),dp(10),dp(12),dp(10));
+        scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
+        // Normal layout measurement: no speculative GridView cell width or custom height.
+        int screenWidth=getResources().getConfiguration().screenWidthDp;
+        int columns=Math.max(1,Math.min(4,(screenWidth-48)/128));
+        LinearLayout row=null;
+        for(int i=0;i<options.size();i++){
+            if(i%columns==0){
+                row=new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setBaselineAligned(false);
+                content.addView(row,new LinearLayout.LayoutParams(-1,-2));
+            }
+            String p=options.get(i);
+            FolderTile tile=new FolderTile();
+            tile.bind(p);
+            tile.setOnClickListener(v->{if(!closed)tiles.destinationDialog(p);});
+            tiles.views.put(p,tile);
+            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,-1,1);
+            cell.setMargins(dp(4),dp(4),dp(4),dp(4));
+            row.addView(tile,cell);
+        }
+        int remaining=(columns-options.size()%columns)%columns;
+        for(int i=0;i<remaining;i++){
+            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,1,1);
+            cell.setMargins(dp(4),dp(4),dp(4),dp(4));
+            row.addView(new View(this),cell);
+        }
         AlertDialog picker=new AlertDialog.Builder(this).setTitle("Папки телефона")
-            .setView(grid).setPositiveButton("Готово",null).create();
+            .setView(scroll).setPositiveButton("Готово",null).create();
         picker.setOnDismissListener(d->{if(tiles.changed&&!closed)startScan(false);});
         picker.show();
     }
     private final class FolderTile extends LinearLayout {
         final TextView count, path, fullPath, target;
         final CheckBox check;
-        final FolderTiles owner;
-        FolderTile(FolderTiles owner){
+        FolderTile(){
             super(SyncActivity.this);
-            this.owner=owner;
             setOrientation(VERTICAL);
             setPadding(dp(10),dp(6),dp(10),dp(10));
             LinearLayout header=new LinearLayout(getContext());
@@ -221,7 +242,7 @@ public final class SyncActivity extends Activity {
             path.setTypeface(Typeface.DEFAULT_BOLD);
             path.setMinLines(2);
             path.setGravity(Gravity.CENTER_VERTICAL);
-            addView(path,new LinearLayout.LayoutParams(-1,0,1));
+            addView(path,new LinearLayout.LayoutParams(-1,-2));
             fullPath=new TextView(getContext());
             fullPath.setTextSize(12);
             fullPath.setTextColor(0xFFBBC1C8);
@@ -235,14 +256,6 @@ public final class SyncActivity extends Activity {
             t.setMaxLines(lines);
             t.setEllipsize(android.text.TextUtils.TruncateAt.END);
             return t;
-        }
-        @Override protected void onMeasure(int width,int height){
-            int side=MeasureSpec.getSize(width);
-            // GridView rows need equal tile heights; reserve room for the longest wrapped path.
-            super.onMeasure(width,MeasureSpec.makeMeasureSpec(0,MeasureSpec.UNSPECIFIED));
-            int contentWidth=Math.max(1,side-getPaddingLeft()-getPaddingRight());
-            int needed=getMeasuredHeight()-fullPath.getMeasuredHeight()+owner.maxPathHeight(contentWidth);
-            super.onMeasure(width,MeasureSpec.makeMeasureSpec(Math.max(side,needed),MeasureSpec.EXACTLY));
         }
         void bind(String p){
             boolean on=prefs.contains("to:"+p);
@@ -266,35 +279,9 @@ public final class SyncActivity extends Activity {
             setContentDescription(p+", "+count.getText()+", "+(on?"Выбрана, ":"")+target.getText());
         }
     }
-    private final class FolderTiles extends BaseAdapter {
-        final List<String> options;
+    private final class FolderTiles {
+        final Map<String,FolderTile> views=new LinkedHashMap<>();
         boolean changed;
-        int measuredPathWidth=-1, measuredPathHeight;
-        FolderTiles(List<String> options){this.options=options;}
-        int maxPathHeight(int width){
-            if(measuredPathWidth!=width){
-                TextView probe=new TextView(SyncActivity.this);
-                probe.setTextSize(12);
-                int spec=View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY);
-                measuredPathHeight=0;
-                for(String p:options){
-                    String full=p.replaceAll("/+$","");
-                    probe.setText(full.isEmpty()?p:full);
-                    probe.measure(spec,View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
-                    measuredPathHeight=Math.max(measuredPathHeight,probe.getMeasuredHeight());
-                }
-                measuredPathWidth=width;
-            }
-            return measuredPathHeight;
-        }
-        public int getCount(){return options.size();}
-        public String getItem(int i){return options.get(i);}
-        public long getItemId(int i){return i;}
-        public View getView(int i,View recycled,ViewGroup parent){
-            FolderTile tile=recycled==null?new FolderTile(this):(FolderTile)recycled;
-            tile.bind(getItem(i));
-            return tile;
-        }
         private void destinationDialog(String p){
             EditText dest=new EditText(SyncActivity.this);
             dest.setSingleLine(true);dest.setHint("Корень архива");
@@ -321,7 +308,8 @@ public final class SyncActivity extends Activity {
             if(dest==null)selected.remove(p);else selected.add(p);
             prefs.edit().putString("to:"+p,dest).putStringSet("folders",selected).apply();
             changed=true;
-            notifyDataSetChanged();
+            FolderTile tile=views.get(p);
+            if(tile!=null)tile.bind(p);
         }
     }
     private String destination(String p){

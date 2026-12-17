@@ -1836,7 +1836,6 @@ function selMonth(start, n) {
   SEL.anchor = start + n - 1; SEL.anchorOn = on;
   selUpdate();
 }
-$('menu-select').addEventListener('click', () => selStart());
 $('sel-x').addEventListener('click', () => selEnd());
 // Скачиваем оригиналы, не превью. От 51 файла браузер получает один
 // потоковый ZIP: POST выдаёт привязанный к сессии одноразовый адрес, GET
