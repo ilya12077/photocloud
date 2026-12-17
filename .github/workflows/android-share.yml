@@ -18,7 +18,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
       - name: Build and verify APK
         env:
-          PHOTOCLOUD_SIGNING: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/android-share-exif' && secrets.PHOTOCLOUD_SIGNING || '' }}
+          PHOTOCLOUD_SIGNING: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && secrets.PHOTOCLOUD_SIGNING || '' }}
           BUILD_NUMBER: ${{ github.run_number }}
         run: bash build.sh
         working-directory: APK
