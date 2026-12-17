@@ -1,0 +1,1263 @@
+package ru.photocloud.share;
+
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.graphics.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.MediaStore;
+import android.util.Size;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+import java.util.*;
+import java.util.concurrent.*;
+import org.json.*;
+
+/** Foreground-only. Neither media URIs nor cookies cross the WebView bridge. */
+public final class SyncActivity extends Activity {
+    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final ExecutorService previews=Executors.newFixedThreadPool(2);
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private volatile boolean closed;
+    private final Set<HttpURLConnection> connections=ConcurrentHashMap.newKeySet();
+    private boolean busy, asking;
+    private enum PcState { CHECKING, READY, OFFLINE, UNAVAILABLE, UNCONFIGURED }
+    private PcState pcState=PcState.CHECKING;
+    private boolean foreground, authenticated, pcChecking;
+    private final Runnable pcPoll=()->pollPc();
+    private static final long PC_POLL_MS=5000;
+    private String cookie;
+    private volatile long deadline;
+    private SharedPreferences prefs;
+    private SQLiteDatabase db;
+    private TextView status;
+    private Button folders, send, selectAll, exclude;
+    private ListView list;
+    private GridView grid;
+    private ViewMode mode;
+    private boolean gridMode;
+    private final Rows rows=new Rows();
+    private final MediaTiles mediaTiles=new MediaTiles();
+    private final List<Photo> entries=new ArrayList<>();
+    private final Map<String,Integer> albums=new TreeMap<>();
+    private final Set<String> known=new HashSet<>(),removed=new HashSet<>(),extensions=new HashSet<>();
+    private final Set<Long> uncertain=new HashSet<>();
+    private final Set<String> serverHidden=new HashSet<>();
+    private final Map<String,String> deletionVersions=new HashMap<>();
+    private ProgressBar uploadBar;
+    private TextView uploadStats;
+    private SelectionSurface selectionSurface;
+    private boolean partial;
+    private static final String OK="Загружено", NEW="Не загружено", DELETED="Удалено из архива",
+        IGNORE="Исключено", SERVER_IGNORE="Исключено (на сервере)", REVIEW="Нужно проверить", ERROR="Ошибка", MISSING="Пропало из архива";
+    private static final class Photo {
+        Uri uri;
+        String folder,name,stamp,sha,state,target,cachedState;
+        long size,mtime,taken;
+        boolean selected;
+    }
+
+    private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
+    private Button button(String text,View.OnClickListener action){
+        Button b=new Button(this);
+        b.setAllCaps(false); b.setText(text); b.setOnClickListener(action);
+        return b;
+    }
+    private void post(Runnable action){ui.post(()->{if(!closed) action.run();});}
+    private void lock(){
+        if(closed)return;
+        closed=true;
+        list.setAdapter(null);
+        grid.setAdapter(null);
+        setResult(RESULT_CANCELED);
+        finish();
+    }
+    @Override public void onCreate(Bundle state){
+        super.onCreate(state);
+        LinearLayout panel=new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setOnApplyWindowInsetsListener((v,i)->{
+            v.setPadding(dp(12)+i.getSystemWindowInsetLeft(),dp(12)+i.getSystemWindowInsetTop(),
+                dp(12)+i.getSystemWindowInsetRight(),dp(8)+i.getSystemWindowInsetBottom());
+            return i;
+        });
+        TextView title=new TextView(this);
+        title.setText("Синхронизация");title.setTextSize(23);panel.addView(title);
+        LinearLayout tools=new LinearLayout(this);
+        folders=button("Папки",v->pick());
+        tools.addView(folders);
+        exclude=button("Исключить",v->changeSelectedExclusion());
+        tools.addView(exclude);
+        panel.addView(tools);
+        status=new TextView(this);status.setText("Проверяем вход…");panel.addView(status);
+        uploadBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        uploadBar.setMax(1000);uploadBar.setVisibility(View.GONE);
+        panel.addView(uploadBar,new LinearLayout.LayoutParams(-1,-2));
+        uploadStats=new TextView(this);uploadStats.setVisibility(View.GONE);panel.addView(uploadStats);
+        status.setOnLongClickListener(v->{
+            if(busy||closed||asking)return false;
+            PopupMenu menu=new PopupMenu(this,status);
+            menu.getMenu().add(0,1,0,"Повторить сверку");
+            menu.getMenu().add(0,2,1,"Пересчитать хеши");
+            menu.setOnMenuItemClickListener(item->{manualScan(item.getItemId()==2);return true;});
+            menu.show();return true;
+        });
+        LinearLayout selectionBar=new LinearLayout(this);
+        selectionBar.setGravity(Gravity.CENTER_VERTICAL);
+        selectAll=button("Выбрать всё",v->toggleAll());
+        selectionBar.addView(selectAll);
+        selectionBar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+        mode=new ViewMode();
+        mode.setOnClickListener(v->switchMode(!gridMode,true));
+        selectionBar.addView(mode,dp(48),dp(48));
+        panel.addView(selectionBar);
+        SelectionSurface content=new SelectionSurface();selectionSurface=content;
+        list=new ListView(this);list.setAdapter(rows);
+        content.addView(list,new FrameLayout.LayoutParams(-1,-1));
+        grid=new GridView(this);
+        grid.setNumColumns(GridView.AUTO_FIT);
+        grid.setColumnWidth(dp(108));
+        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        grid.setHorizontalSpacing(dp(5));grid.setVerticalSpacing(dp(5));
+        grid.setAdapter(mediaTiles);
+        content.addView(grid,new FrameLayout.LayoutParams(-1,-1));
+        panel.addView(content,new LinearLayout.LayoutParams(-1,0,1));
+        switchMode(getPreferences(MODE_PRIVATE).getBoolean("grid",false),false);
+        send=button("Загрузить",v->confirm());
+        panel.addView(send);
+        setContentView(panel);
+        cookie=android.webkit.CookieManager.getInstance().getCookie(ShareActivity.HOME);
+        if(cookie==null){lock();return;}
+        setBusy(true);
+        worker.execute(()->{
+            try{
+                JSONObject me=request("me",null,-1);
+                if(!"admin".equals(me.getString("role")))throw new IOException();
+                deadline=SystemClock.elapsedRealtime()+me.getLong("session_left")*1000;
+                String key=hex(digest().digest((ShareActivity.HOME+"\n"+me.getString("user")).getBytes("UTF-8")));
+                prefs=getSharedPreferences("sync-"+key,MODE_PRIVATE);
+                db=openOrCreateDatabase("sync-"+key+".db",MODE_PRIVATE,null);
+                db.execSQL("CREATE TABLE IF NOT EXISTS files(uri TEXT PRIMARY KEY,stamp TEXT,sha TEXT,status TEXT)");
+                db.execSQL("CREATE TABLE IF NOT EXISTS history(sha TEXT PRIMARY KEY,status TEXT)");
+                db.beginTransaction();
+                try{
+                    db.execSQL("CREATE TABLE IF NOT EXISTS exclusions(sha TEXT PRIMARY KEY)");
+                    db.execSQL("CREATE TABLE IF NOT EXISTS restored_deletions(sha TEXT PRIMARY KEY, version TEXT NOT NULL)");
+                    db.execSQL("INSERT OR IGNORE INTO exclusions SELECT sha FROM history WHERE status=?",new Object[]{IGNORE});
+                    db.execSQL("DELETE FROM history WHERE status=?",new Object[]{IGNORE});
+                    db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+                post(()->{
+                    ui.postDelayed(this::lock,Math.max(0,deadline-SystemClock.elapsedRealtime()+1100));
+                    authenticated=true;
+                    setBusy(false);
+                    if(hasAccess())startScan(false);else permissions();
+                    schedulePcPoll(0);
+                });
+            }catch(Exception e){post(()->{toast("Нужен вход администратора и сервер версии 1.17.0 или новее");lock();});}
+        });
+    }
+    private boolean granted(String p){return checkSelfPermission("android.permission."+p)==PackageManager.PERMISSION_GRANTED;}
+    private boolean hasAccess(){
+        return Build.VERSION.SDK_INT<33?granted("READ_EXTERNAL_STORAGE"):
+            granted("READ_MEDIA_IMAGES")||granted("READ_MEDIA_VIDEO")||granted("READ_MEDIA_VISUAL_USER_SELECTED");
+    }
+    private void manualScan(boolean force){
+        if(busy||closed||asking)return;
+        if(hasAccess())startScan(force);else permissions();
+    }
+    private void permissions(){
+        List<String> names=new ArrayList<>();
+        if(Build.VERSION.SDK_INT>=33){
+            names.add("READ_MEDIA_IMAGES");names.add("READ_MEDIA_VIDEO");
+            if(Build.VERSION.SDK_INT>=34)names.add("READ_MEDIA_VISUAL_USER_SELECTED");
+        }else names.add("READ_EXTERNAL_STORAGE");
+        names.add("ACCESS_MEDIA_LOCATION");
+        asking=true;
+        requestPermissions(names.stream().map(n->"android.permission."+n).toArray(String[]::new),10);
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] p,int[] results){
+        super.onRequestPermissionsResult(code,p,results);
+        asking=false;
+        if(!closed && hasAccess())startScan(false);
+        else status.setText("Разрешите доступ к фото и видео. Удерживайте этот текст для повторной попытки.");
+    }
+    private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
+    private void setBusy(boolean b){
+        busy=b;folders.setEnabled(!b);send.setEnabled(false);
+        refreshViews();updateActions();
+        if(!b)schedulePcPoll(0);
+    }
+    private void schedulePcPoll(long delay){
+        ui.removeCallbacks(pcPoll);
+        if(foreground&&authenticated&&!closed)ui.postDelayed(pcPoll,delay);
+    }
+    // Same readiness endpoint as the web gallery. It never wakes the PC.
+    private PcState readPcState(){
+        try{
+            JSONObject data=request("upload/folders",null,-1);
+            if(!data.getBoolean("pc_online"))return PcState.OFFLINE;
+            return data.getBoolean("ready")?PcState.READY:PcState.UNCONFIGURED;
+        }catch(Exception e){return PcState.UNAVAILABLE;}
+    }
+    private String pcLabel(PcState state){
+        switch(state){
+            case OFFLINE:return "ПК выключен";
+            case UNAVAILABLE:return "ПК недоступен";
+            case UNCONFIGURED:return "Загрузка недоступна";
+            case CHECKING:return "Проверяем ПК…";
+            default:return "";
+        }
+    }
+    private void pollPc(){
+        if(closed||!foreground||!authenticated)return;
+        if(busy||pcChecking){schedulePcPoll(PC_POLL_MS);return;}
+        pcChecking=true;
+        worker.execute(()->{
+            PcState result=readPcState();
+            post(()->{
+                pcChecking=false;
+                pcState=result;
+                updateActions();
+                schedulePcPoll(PC_POLL_MS);
+            });
+        });
+    }
+    private void pick(){
+        if(busy||closed||prefs==null||isFinishing()||isDestroyed())return;
+        List<String> options=new ArrayList<>(albums.keySet());
+        for(String p:prefs.getStringSet("folders",Collections.emptySet()))if(!options.contains(p))options.add(p);
+        if(options.isEmpty()){toast("Нет доступных папок. Проверьте разрешения.");return;}
+        FolderTiles tiles=new FolderTiles();
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout content=new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(12),dp(10),dp(12),dp(10));
+        scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
+        // Normal layout measurement: no speculative GridView cell width or custom height.
+        int screenWidth=getResources().getConfiguration().screenWidthDp;
+        int columns=Math.max(1,Math.min(4,(screenWidth-48)/128));
+        LinearLayout row=null;
+        for(int i=0;i<options.size();i++){
+            if(i%columns==0){
+                row=new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setBaselineAligned(false);
+                content.addView(row,new LinearLayout.LayoutParams(-1,-2));
+            }
+            String p=options.get(i);
+            FolderTile tile=new FolderTile();
+            tile.bind(p);
+            tile.setOnClickListener(v->{if(!closed)tiles.destinationDialog(p);});
+            tiles.views.put(p,tile);
+            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,-1,1);
+            cell.setMargins(dp(4),dp(4),dp(4),dp(4));
+            row.addView(tile,cell);
+        }
+        int remaining=(columns-options.size()%columns)%columns;
+        for(int i=0;i<remaining;i++){
+            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,1,1);
+            cell.setMargins(dp(4),dp(4),dp(4),dp(4));
+            row.addView(new View(this),cell);
+        }
+        AlertDialog picker=new AlertDialog.Builder(this).setTitle("Папки телефона")
+            .setView(scroll).setPositiveButton("Готово",null).create();
+        picker.setOnDismissListener(d->{if(tiles.changed&&!closed)startScan(false);});
+        picker.show();
+    }
+    private final class FolderTile extends LinearLayout {
+        final TextView count, path, fullPath, target;
+        final CheckBox check;
+        FolderTile(){
+            super(SyncActivity.this);
+            setOrientation(VERTICAL);
+            setPadding(dp(10),dp(6),dp(10),dp(10));
+            LinearLayout header=new LinearLayout(getContext());
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            count=line(14,1);
+            header.addView(count,new LinearLayout.LayoutParams(0,-2,1));
+            check=new CheckBox(getContext());
+            check.setFocusable(false);
+            check.setClickable(false);
+            check.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            header.addView(check);
+            addView(header);
+            path=line(15,2);
+            path.setTypeface(Typeface.DEFAULT_BOLD);
+            path.setMinLines(2);
+            path.setGravity(Gravity.CENTER_VERTICAL);
+            addView(path,new LinearLayout.LayoutParams(-1,-2));
+            fullPath=new TextView(getContext());
+            fullPath.setTextSize(12);
+            fullPath.setTextColor(0xFFBBC1C8);
+            addView(fullPath,new LinearLayout.LayoutParams(-1,-2));
+            target=line(13,1);
+            addView(target);
+        }
+        TextView line(int size,int lines){
+            TextView t=new TextView(getContext());
+            t.setTextSize(size);
+            t.setMaxLines(lines);
+            t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            return t;
+        }
+        void bind(String p){
+            boolean on=prefs.contains("to:"+p);
+            int accent=on?0xFFFFB74D:0xFFBBC1C8;
+            android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+            bg.setCornerRadius(dp(14));
+            bg.setColor(on?0xFF332A1E:0xFF202328);
+            bg.setStroke(dp(on?2:1),on?accent:0xFF40454C);
+            setBackground(bg);
+            check.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));
+            check.setChecked(on);
+            count.setTextColor(accent);
+            count.setText("Файлов: "+albums.getOrDefault(p,0));
+            path.setTextColor(Color.WHITE);
+            String full=p.replaceAll("/+$","");
+            int cut=full.lastIndexOf('/')+1;
+            path.setText(cut==0?p:full.substring(cut));
+            fullPath.setText(full.isEmpty()?p:full);
+            target.setTextColor(accent);
+            target.setText(on?"→ "+destination(p):"Не выбрана");
+            setContentDescription(p+", "+count.getText()+", "+(on?"Выбрана, ":"")+target.getText());
+        }
+    }
+    private final class FolderTiles {
+        final Map<String,FolderTile> views=new LinkedHashMap<>();
+        boolean changed;
+        private void destinationDialog(String p){
+            EditText dest=new EditText(SyncActivity.this);
+            dest.setSingleLine(true);dest.setHint("Корень архива");
+            boolean enabled=prefs.contains("to:"+p);
+            String original=prefs.getString("to:"+p,p.replaceAll("/+$",""));
+            dest.setText(original);
+            AlertDialog dialog=new AlertDialog.Builder(SyncActivity.this).setTitle("Папка в архиве")
+                .setMessage(p+"\n\nПуть в архиве. Оставьте пустой для корня.")
+                .setView(dest).setPositiveButton(enabled?"Отключить":"Включить",(d,i)->{
+                    String value=dest.getText().toString().trim();
+                    save(p,enabled&&original.equals(value)?null:value);
+                }).setNegativeButton("Отмена",null).show();
+            if(enabled)dest.addTextChangedListener(new android.text.TextWatcher(){
+                public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+                public void onTextChanged(CharSequence s,int start,int before,int count){}
+                public void afterTextChanged(android.text.Editable s){
+                    dialog.getButton(DialogInterface.BUTTON_POSITIVE).setText(
+                        original.equals(s.toString().trim())?"Отключить":"Сохранить");
+                }
+            });
+        }
+        private void save(String p,String dest){
+            Set<String> selected=new HashSet<>(prefs.getStringSet("folders",Collections.emptySet()));
+            if(dest==null)selected.remove(p);else selected.add(p);
+            prefs.edit().putString("to:"+p,dest).putStringSet("folders",selected).apply();
+            changed=true;
+            FolderTile tile=views.get(p);
+            if(tile!=null)tile.bind(p);
+        }
+    }
+    private String destination(String p){
+        String s=prefs.getString("to:"+p,"");
+        return s.isEmpty()?"Корень архива":s;
+    }
+    private void startScan(boolean force){
+        if(busy||closed)return;
+        setBusy(true);entries.clear();refreshViews();updateActions();
+        status.setText("Сверяем с архивом…");
+        worker.execute(()->{
+            try{
+                PcState ready=readPcState();
+                post(()->{pcState=ready;updateActions();});
+                snapshot();
+                List<Photo> files=photos();
+                List<Photo> result=scanFiles(files,force);
+                result.sort(mediaOrder());
+                post(()->{
+                    entries.addAll(result);setBusy(false);summary();
+                    if(prefs.getStringSet("folders",Collections.emptySet()).isEmpty())pick();
+                });
+            }catch(Exception e){post(()->{setBusy(false);status.setText("Сверка недоступна. Проверьте связь, доступ к медиа и версию сервера. Удерживайте этот текст для повтора.");});}
+        });
+    }
+
+    private void snapshot() throws Exception {
+        JSONObject data=request("upload/sync",null,-1);
+        known.clear();removed.clear();extensions.clear();uncertain.clear();
+        for(String key:new String[]{"known","removed","extensions","uncertain"}){
+            JSONArray arr=data.getJSONArray(key);
+            for(int i=0;i<arr.length();i++){
+                if(key.equals("uncertain"))uncertain.add(arr.getLong(i));
+                else (key.equals("known")?known:key.equals("removed")?removed:extensions).add(arr.getString(i));
+            }
+        }
+        serverHidden.clear();deletionVersions.clear();
+        JSONArray hidden=data.optJSONArray("excluded");
+        if(hidden!=null)for(int i=0;i<hidden.length();i++)serverHidden.add(hidden.getString(i));
+        JSONObject versions=data.optJSONObject("removed_versions");
+        for(String sha:removed)deletionVersions.put(sha,versions==null?"0":versions.optString(sha,"0"));
+        partial=data.getBoolean("partial");
+    }
+    private List<Photo> photos() throws Exception{
+        List<Photo> result=new ArrayList<>();
+        albums.clear();
+        boolean modern=Build.VERSION.SDK_INT>=30;
+        String[] columns=modern?new String[]{"_id","relative_path","_display_name","_size","date_modified","generation_modified","datetaken"}:
+            new String[]{"_id","relative_path","_display_name","_size","date_modified","datetaken"};
+        for(String volume:MediaStore.getExternalVolumeNames(this)){
+            String version=modern?MediaStore.getVersion(this,volume):MediaStore.getVersion(this);
+            for(Uri collection:new Uri[]{MediaStore.Images.Media.getContentUri(volume),MediaStore.Video.Media.getContentUri(volume)}){
+                try(Cursor c=getContentResolver().query(collection,columns,"is_pending=0",null,"date_modified DESC")){
+                    if(c==null)throw new IOException();
+                    while(c.moveToNext()){
+                        check();
+                        String path=c.getString(1),name=c.getString(2);
+                        if(path==null||name==null||name.lastIndexOf('.')<0||
+                            !extensions.contains(name.substring(name.lastIndexOf('.')).toLowerCase(Locale.ROOT)))continue;
+                        if(!volume.equals("external_primary"))path=volume+"/"+path;
+                        albums.put(path,albums.getOrDefault(path,0)+1);
+                        if(!prefs.contains("to:"+path))continue;
+                        Photo f=new Photo();
+                        f.uri=ContentUris.withAppendedId(collection,c.getLong(0));
+                        f.folder=path;f.target=prefs.getString("to:"+path,"");f.name=name;
+                        f.size=c.getLong(3);f.mtime=c.getLong(4);f.taken=c.getLong(modern?6:5);
+                        f.stamp=version+":"+f.size+":"+f.mtime+":"+(modern?c.getLong(5):name)+":"+granted("ACCESS_MEDIA_LOCATION");
+                        result.add(f);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+    private InputStream open(Photo f)throws IOException{
+        Uri source=granted("ACCESS_MEDIA_LOCATION")?MediaStore.setRequireOriginal(f.uri):f.uri;
+        InputStream in=getContentResolver().openInputStream(source);
+        if(in==null)throw new IOException();
+        return in;
+    }
+    private static MessageDigest digest()throws Exception{return MessageDigest.getInstance("SHA-256");}
+    private static String hex(byte[] data){
+        StringBuilder s=new StringBuilder();
+        for(byte b:data)s.append(Character.forDigit((b>>4)&15,16)).append(Character.forDigit(b&15,16));
+        return s.toString();
+    }
+    private static final int SCAN_BATCH=100;
+    private List<Photo> scanFiles(List<Photo> files,boolean force)throws Exception{
+        Set<String> seen=new HashSet<>();
+        List<Photo> result=new ArrayList<>();
+        int threads=Math.max(2,Math.min(4,Runtime.getRuntime().availableProcessors()/2));
+        ExecutorService pool=Executors.newFixedThreadPool(threads);
+        ThreadLocal<byte[]> buffers=ThreadLocal.withInitial(()->new byte[131072]);
+        CompletionService<Void> jobs=new ExecutorCompletionService<>(pool);
+        long nextUpdate=0;
+        try{
+            for(int start=0;start<files.size();start+=SCAN_BATCH){
+                check();
+                int end=Math.min(start+SCAN_BATCH,files.size());
+                List<Photo> batch=files.subList(start,end);
+                if(!force)loadCache(batch);
+                int pending=0;
+                for(Photo f:batch){
+                    if(f.sha!=null&&f.size>0&&f.size<=4294967296L)continue;
+                    jobs.submit(()->{
+                        check();
+                        try{identify(f,buffers.get());}
+                        catch(Exception e){check();f.state=ERROR;f.sha=null;}
+                        return null;
+                    });
+                    pending++;
+                }
+                while(pending>0){
+                    check();
+                    long now=SystemClock.elapsedRealtime();
+                    if(now>=nextUpdate){
+                        int done=end-pending;
+                        post(()->status.setText("Проверено "+done+" из "+files.size()));
+                        nextUpdate=now+500;
+                    }
+                    Future<Void> completed=jobs.poll(500,TimeUnit.MILLISECONDS);
+                    if(completed!=null){completed.get();pending--;}
+                }
+                check();
+                // Preserve MediaStore order when several folders contain the same file.
+                int first=result.size();
+                List<String> hashes=new ArrayList<>();
+                for(Photo f:batch){
+                    if(f.sha!=null){
+                        if(!seen.add(f.sha))continue;
+                        hashes.add(f.sha);
+                    }
+                    result.add(f);
+                }
+                saveBatch(result.subList(first,result.size()),hashes);
+            }
+            return result;
+        }finally{pool.shutdownNow();}
+    }
+    private static String placeholders(int size){
+        return String.join(",",Collections.nCopies(size,"?"));
+    }
+    private void loadCache(List<Photo> batch){
+        Map<String,Photo> byUri=new HashMap<>();
+        for(Photo f:batch)byUri.put(f.uri.toString(),f);
+        String[] keys=byUri.keySet().toArray(new String[0]);
+        try(Cursor c=db.rawQuery("SELECT uri,stamp,sha,status FROM files WHERE uri IN ("+
+                placeholders(keys.length)+")",keys)){
+            while(c.moveToNext()){
+                Photo f=byUri.get(c.getString(0));
+                if(f!=null&&f.stamp.equals(c.getString(1))){
+                    f.sha=c.getString(2);
+                    f.cachedState=c.getString(3);
+                }
+            }
+        }
+    }
+    private void identify(Photo f,byte[] buf)throws Exception{
+        if(f.size<=0||f.size>4294967296L)throw new IOException();
+        if(f.sha!=null)return;
+        MessageDigest hash=digest();
+        long count=0;
+        try(InputStream in=open(f)){
+            int n;
+            while((n=in.read(buf))!=-1){check();hash.update(buf,0,n);count+=n;}
+        }
+        if(count!=f.size)throw new IOException();
+        f.sha=hex(hash.digest());
+    }
+    private void saveBatch(List<Photo> batch,List<String> hashes){
+        if(hashes.isEmpty())return;
+        Map<String,String> prior=new HashMap<>();
+        try(Cursor c=db.rawQuery("SELECT sha,status FROM history WHERE sha IN ("+
+                placeholders(hashes.size())+")",hashes.toArray(new String[0]))){
+            while(c.moveToNext())prior.put(c.getString(0),c.getString(1));
+        }
+        Set<String> excluded=new HashSet<>();
+        try(Cursor c=db.rawQuery("SELECT sha FROM exclusions WHERE sha IN ("+
+                placeholders(hashes.size())+")",hashes.toArray(new String[0]))){
+            while(c.moveToNext())excluded.add(c.getString(0));
+        }
+        Map<String,String> restored=new HashMap<>();
+        try(Cursor c=db.rawQuery("SELECT sha,version FROM restored_deletions WHERE sha IN ("+
+                placeholders(hashes.size())+")",hashes.toArray(new String[0]))){
+            while(c.moveToNext())restored.put(c.getString(0),c.getString(1));
+        }
+        boolean dirty=false;
+        for(Photo f:batch){
+            if(f.sha==null)continue;
+            String past=prior.get(f.sha);
+            f.state=classify(f,past,excluded.contains(f.sha),
+                restored.containsKey(f.sha)&&restored.get(f.sha).equals(deletionVersions.get(f.sha)));
+            f.selected=NEW.equals(f.state);
+            if(!f.state.equals(f.cachedState)||(OK.equals(f.state)&&!OK.equals(past))
+                    ||(known.contains(f.sha)&&restored.containsKey(f.sha)))dirty=true;
+        }
+        if(!dirty)return;
+        db.beginTransaction();
+        try{
+            for(Photo f:batch){
+                if(f.sha==null)continue;
+                if(known.contains(f.sha)&&restored.containsKey(f.sha))
+                    db.delete("restored_deletions","sha=?",new String[]{f.sha});
+                if(OK.equals(f.state)&&!OK.equals(prior.get(f.sha)))remember(f.sha,OK);
+                if(!f.state.equals(f.cachedState))persist(f);
+            }
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+    }
+    private String classify(Photo f,String past,boolean excluded,boolean restored){
+        if(serverHidden.contains(f.sha))return SERVER_IGNORE;
+        if(known.contains(f.sha))return OK;
+        if(excluded)return IGNORE;
+        if(removed.contains(f.sha))return restored?DELETED:IGNORE;
+        if(OK.equals(past))return MISSING;
+        if(uncertain.contains(f.size))return REVIEW;
+        return NEW;
+    }
+    private void remember(String sha,String state){
+        db.execSQL("INSERT OR REPLACE INTO history VALUES(?,?)",new Object[]{sha,state});
+    }
+    private void persist(Photo f){
+        db.execSQL("INSERT OR REPLACE INTO files VALUES(?,?,?,?)",new Object[]{f.uri.toString(),f.stamp,f.sha,f.state});
+    }
+    private boolean selectable(Photo f){return f.sha!=null&&!OK.equals(f.state)&&!SERVER_IGNORE.equals(f.state);}
+    private static long mediaDate(Photo f){return f.taken>0?f.taken:f.mtime*1000;}
+    private static Comparator<Photo> mediaOrder(){
+        return Comparator.comparingInt((Photo f)->IGNORE.equals(f.state)||SERVER_IGNORE.equals(f.state)?1:OK.equals(f.state)?2:0)
+            .thenComparing(Comparator.comparingLong((Photo f)->mediaDate(f)).reversed());
+    }
+    private void resort(){entries.sort(mediaOrder());refreshViews();}
+    private String dateLabel(Photo f){
+        long date=mediaDate(f);
+        return date>0?new java.text.SimpleDateFormat("d MMMM",new Locale("ru")).format(new Date(date))+" · ":"";
+    }
+    private boolean uploadable(Photo f){return selectable(f)&&!IGNORE.equals(f.state);}
+    private void refreshViews(){rows.notifyDataSetChanged();mediaTiles.notifyDataSetChanged();}
+    private void switchMode(boolean showGrid,boolean save){
+        int first=(gridMode?grid:list).getFirstVisiblePosition();
+        gridMode=showGrid;
+        list.setVisibility(showGrid?View.GONE:View.VISIBLE);
+        grid.setVisibility(showGrid?View.VISIBLE:View.GONE);
+        if(save){
+            refreshViews();
+            (showGrid?grid:list).setSelection(Math.max(0,first));
+            getPreferences(MODE_PRIVATE).edit().putBoolean("grid",showGrid).apply();
+        }
+        mode.setContentDescription(showGrid?"Показать списком":"Показать сеткой");
+        mode.invalidate();
+    }
+    private boolean bulkSelectable(Photo f){return selectable(f)&&NEW.equals(f.state);}
+    private void toggleAll(){
+        if(busy)return;
+        boolean anyNew=false,allNew=true,anySelected=false;
+        for(Photo f:entries){
+            if(bulkSelectable(f)){anyNew=true;allNew&=f.selected;}
+            if(selectable(f)&&f.selected)anySelected=true;
+        }
+        if(!anyNew&&!anySelected)return;
+        boolean clear=!anyNew||allNew;
+        for(Photo f:entries)f.selected=!clear&&bulkSelectable(f);
+        refreshViews();summary();
+    }
+    private void updateActions(){
+        int availableNew=0,selectedNew=0,selected=0,toUpload=0,toRestore=0;
+        long bytes=0;
+        for(Photo f:entries){
+            if(!selectable(f))continue;
+            if(bulkSelectable(f)){
+                availableNew++;
+                if(f.selected)selectedNew++;
+            }
+            if(!f.selected)continue;
+            selected++;
+            if(uploadable(f)){toUpload++;bytes+=f.size;}else toRestore++;
+        }
+        boolean clear=availableNew>0?availableNew==selectedNew:selected>0;
+        selectAll.setText(clear?"Снять выделение":"Выбрать всё");
+        selectAll.setEnabled(!busy&&(availableNew>0||selected>0));
+        exclude.setText(toUpload==0&&toRestore>0?"Вернуть в синхронизацию":"Исключить");
+        exclude.setEnabled(!busy&&!partial&&(toUpload>0||toRestore>0));
+        send.setText(pcState==PcState.READY?
+            String.format(Locale.getDefault(),"Загрузить %d · %.1f МБ",toUpload,bytes/1e6):pcLabel(pcState));
+        send.setEnabled(!busy&&toUpload>0&&!partial&&pcState==PcState.READY);
+    }
+    private void changeSelectedExclusion(){
+        if(busy||partial)return;
+        boolean hasIncluded=false,hasExcluded=false;
+        for(Photo f:entries){
+            if(!f.selected||!selectable(f))continue;
+            if(uploadable(f))hasIncluded=true;
+            else if(IGNORE.equals(f.state))hasExcluded=true;
+        }
+        if(hasIncluded)changeExclusion(true);
+        else if(hasExcluded)changeExclusion(false);
+    }
+    private void changeExclusion(boolean ignoring){
+        if(busy||partial)return;
+        List<Photo> batch=new ArrayList<>();
+        for(Photo f:entries)if(f.selected&&selectable(f)&&(ignoring?uploadable(f):IGNORE.equals(f.state)))batch.add(f);
+        if(batch.isEmpty())return;
+        String action=ignoring?"Исключить":"Вернуть";
+        new AlertDialog.Builder(this).setTitle(action+" "+batch.size()+" файлов?")
+            .setMessage(ignoring?"Файлы останутся на телефоне, но не будут предлагаться для загрузки.":"Файлы снова будут учитываться при сверке с архивом.")
+            .setPositiveButton(action,(d,i)->applyExclusion(batch,ignoring)).setNegativeButton("Отмена",null).show();
+    }
+    private void applyExclusion(List<Photo> batch,boolean ignoring){
+        if(busy)return;
+        setBusy(true);
+        worker.execute(()->{
+            try{
+                snapshot();
+                if(partial)throw new IOException();
+                Map<Photo,String> states=new LinkedHashMap<>();
+                int changed=0;
+                db.beginTransaction();
+                try{
+                    for(Photo f:batch){
+                        check();
+                        if(serverHidden.contains(f.sha)){states.put(f,SERVER_IGNORE);continue;}
+                        if(known.contains(f.sha)){states.put(f,OK);remember(f.sha,OK);continue;}
+                        if(ignoring){
+                            db.execSQL("INSERT OR IGNORE INTO exclusions(sha) VALUES(?)",new Object[]{f.sha});
+                            db.delete("restored_deletions","sha=?",new String[]{f.sha});
+                            states.put(f,IGNORE);
+                        }else{
+                            db.delete("exclusions","sha=?",new String[]{f.sha});
+                            String past=null;
+                            try(Cursor c=db.rawQuery("SELECT status FROM history WHERE sha=?",new String[]{f.sha})){
+                                if(c.moveToFirst())past=c.getString(0);
+                            }
+                            boolean restored=removed.contains(f.sha);
+                            if(restored)db.execSQL("INSERT OR REPLACE INTO restored_deletions VALUES(?,?)",
+                                new Object[]{f.sha,deletionVersions.get(f.sha)});
+                            states.put(f,classify(f,past,false,restored));
+                        }
+                        changed++;
+                    }
+                    db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+                int count=changed,skipped=batch.size()-changed;
+                post(()->{
+                    for(Map.Entry<Photo,String> e:states.entrySet()){
+                        Photo f=e.getKey();f.state=e.getValue();f.selected=false;
+                    }
+                    resort();setBusy(false);summary();
+                    toast((ignoring?"Исключено: ":"Возвращено: ")+count+
+                        (skipped>0?" · Недоступно: "+skipped:""));
+                });
+            }catch(Exception e){post(()->{setBusy(false);summary();toast("Не удалось изменить исключения. Проверьте связь и повторите сверку.");});}
+        });
+    }
+    private void summary(){
+        int done=0,errors=0;
+        for(Photo f:entries){
+            if(OK.equals(f.state))done++;
+            if(ERROR.equals(f.state))errors++;
+        }
+        boolean limited=Build.VERSION.SDK_INT>=33&&(!granted("READ_MEDIA_IMAGES")||!granted("READ_MEDIA_VIDEO"));
+        status.setText((limited?"Доступна только часть медиатеки.\n":"")+
+            (!granted("ACCESS_MEDIA_LOCATION")?"Android может скрыть GPS.\n":"")+
+            (partial?"Индекс неполный. Повторите сверку позже.\n":"")+
+            (entries.isEmpty()?"Выберите папки с фото и видео.":"Загружено "+done+" из "+entries.size()+
+            (errors>0?" · Ошибок "+errors:"")+"\nНажмите для выбора файлов."));
+        updateActions();
+    }
+    private void confirm(){
+        if(busy||partial||pcState!=PcState.READY)return;
+        List<Photo> batch=new ArrayList<>();
+        Set<String> targets=new LinkedHashSet<>();
+        for(Photo f:entries)if(f.selected&&uploadable(f)){batch.add(f);targets.add(destination(f.folder));}
+        if(batch.isEmpty())return;
+        new AlertDialog.Builder(this).setTitle("Загрузить "+batch.size()+" файлов?")
+            .setMessage("В архиве: "+String.join(", ",targets)+"\nПри совпадении имён файлы будут автоматически переименованы."+
+                (granted("ACCESS_MEDIA_LOCATION")?"":"\nGPS может быть скрыт Android."))
+            .setPositiveButton("Загрузить",(d,i)->upload(batch)).setNegativeButton("Отмена",null).show();
+    }
+    private String byteSize(long n){
+        if(n>=1000000000000L)return String.format(new Locale("ru"),"%.2f ТБ",n/1e12);
+        if(n>=1000000000L)return String.format(new Locale("ru"),"%.2f ГБ",n/1e9);
+        if(n>=1000000L)return String.format(new Locale("ru"),"%.1f МБ",n/1e6);
+        if(n>=1000L)return String.format(new Locale("ru"),"%.1f КБ",n/1e3);
+        return n+" Б";
+    }
+    private String eta(double sec){
+        if(sec<60)return Math.max(1,(long)Math.ceil(sec))+" с";
+        if(sec<3600)return (long)Math.ceil(sec/60)+" мин";
+        return (long)(sec/3600)+" ч "+(long)Math.ceil(sec%3600/60)+" мин";
+    }
+    private final class UploadProgress {
+        long total,completed,lastRender;
+        final ArrayDeque<long[]> samples=new ArrayDeque<>();
+        UploadProgress(List<Photo> batch){for(Photo f:batch)total+=f.size;}
+        void render(long current,String label,boolean checking,boolean force){
+            long now=SystemClock.elapsedRealtime(),sent=completed+current;
+            if(!checking){
+                if(samples.isEmpty()||samples.peekLast()[1]!=sent)samples.add(new long[]{now,sent});
+                while(samples.size()>2&&now-samples.peekFirst()[0]>12000)samples.removeFirst();
+            }
+            if(!force&&now-lastRender<200)return;
+            lastRender=now;
+            long[] first=samples.peekFirst(),last=samples.peekLast();
+            double elapsed=first==null||last==null?0:(last[0]-first[0])/1000.0;
+            double speed=elapsed>=0.3?Math.max(0,(last[1]-first[1])/elapsed):0;
+            long left=Math.max(0,total-sent);
+            int pct=total==0?1000:(int)Math.min(1000,sent*1000.0/total);
+            String bitrate=speed<=0||checking?"—":String.format(new Locale("ru"),"%.1f %s",
+                speed*8/(speed*8>=1e6?1e6:1e3),speed*8>=1e6?"Мбит/с":"кбит/с");
+            String stats="Передано "+byteSize(sent)+" из "+byteSize(total)+" · осталось "+byteSize(left)
+                +"\nСкорость "+bitrate+" · время до конца "+(checking?"проверка файла":speed>0?"≈ "+eta(left/speed):"вычисляется");
+            String caption=(checking?"Проверка SHA-256 на ПК":"Передача файлов")+" · "+label;
+            post(()->{uploadBar.setProgress(pct);uploadStats.setText(stats);status.setText(caption);});
+        }
+        void skip(long bytes){total=Math.max(completed,total-bytes);}
+        void complete(long bytes){completed+=bytes;}
+    }
+    private boolean restoredDeletion(String sha){
+        String version=deletionVersions.get(sha);
+        if(version==null)return false;
+        try(Cursor c=db.rawQuery("SELECT version FROM restored_deletions WHERE sha=?",new String[]{sha})){
+            return c.moveToFirst()&&version.equals(c.getString(0));
+        }
+    }
+    private void endUpload(){
+        uploadBar.setVisibility(View.GONE);uploadStats.setVisibility(View.GONE);
+        resort();setBusy(false);summary();
+    }
+    private static final class PendingVerification {
+        final Photo photo;
+        final Future<Void> result;
+        PendingVerification(Photo photo,Future<Void> result){this.photo=photo;this.result=result;}
+    }
+    private void markUploaded(Photo f){
+        known.add(f.sha);
+        remember(f.sha,OK);
+        db.delete("restored_deletions","sha=?",new String[]{f.sha});
+        db.execSQL("UPDATE files SET status=? WHERE uri=? AND sha=?",new Object[]{OK,f.uri.toString(),f.sha});
+        post(()->{f.state=OK;f.selected=false;refreshViews();});
+    }
+    private Exception uploadFailure(Photo f,Exception error){
+        PcState current=readPcState();
+        post(()->{
+            pcState=current;
+            if(current==PcState.READY){f.state=ERROR;refreshViews();}
+        });
+        return current==PcState.READY?error:new Problem(pcLabel(current)+". Повторите загрузку после восстановления связи.");
+    }
+    private void awaitVerification(PendingVerification pending)throws Exception{
+        try{
+            pending.result.get();
+        }catch(ExecutionException e){
+            Throwable cause=e.getCause();
+            throw uploadFailure(pending.photo,cause instanceof Exception?(Exception)cause:new IOException(cause));
+        }
+        markUploaded(pending.photo);
+    }
+    private void finishTransfer(String path)throws Exception{
+        boolean finished=false;
+        try{
+            finished=request(path+"finish",new JSONObject(),-1).getBoolean("ok");
+            if(!finished)throw new IOException();
+        }finally{
+            if(!finished&&!closed)try{request(path+"cancel",new JSONObject(),-1);}catch(Exception ignored){}
+        }
+    }
+    private void upload(List<Photo> batch){
+        if(busy||partial||pcState!=PcState.READY)return;
+        setBusy(true);
+        uploadBar.setProgress(0);uploadBar.setVisibility(View.VISIBLE);uploadStats.setVisibility(View.VISIBLE);
+        uploadStats.setText("");status.setText("Проверяем имена и состояние файлов…");
+        worker.execute(()->{
+            UploadProgress progress=new UploadProgress(batch);
+            ExecutorService verifier=Executors.newSingleThreadExecutor();
+            ArrayDeque<PendingVerification> pending=new ArrayDeque<>();
+            int skipped=0;
+            Exception failure=null;
+            try{
+                PcState ready=readPcState();
+                if(ready!=PcState.READY){
+                    post(()->{pcState=ready;endUpload();status.setText(pcLabel(ready)+". Загрузка не начата.");});
+                    return;
+                }
+                progress.render(0,"подготовка партии",false,true);
+                snapshot();
+                if(partial)throw new IOException();
+                int n=0;
+                for(Photo f:batch){
+                    check();
+                    // Consume completed confirmations without delaying transmission.
+                    while(!pending.isEmpty()&&pending.peekFirst().result.isDone())
+                        awaitVerification(pending.removeFirst());
+                    String label="файл "+(++n)+"/"+batch.size()+" · "+f.name;
+                    if(serverHidden.contains(f.sha)||(!known.contains(f.sha)&&removed.contains(f.sha)&&!restoredDeletion(f.sha))){
+                        String state=serverHidden.contains(f.sha)?SERVER_IGNORE:IGNORE;
+                        skipped++;progress.skip(f.size);progress.render(0,label,false,true);
+                        post(()->{f.state=state;f.selected=false;refreshViews();});
+                        continue;
+                    }
+                    if(known.contains(f.sha)){
+                        progress.skip(f.size);markUploaded(f);
+                        progress.render(0,label,false,true);
+                        continue;
+                    }
+                    String transferLabel=label+(pending.isEmpty()?"":" · проверяется предыдущий файл");
+                    progress.render(0,transferLabel,false,true);
+                    String path;
+                    try{path=transfer(f,progress,transferLabel);}
+                    catch(Exception e){throw uploadFailure(f,e);}
+                    progress.complete(f.size);
+                    // The verification executor owns this path from now on.
+                    pending.addLast(new PendingVerification(f,verifier.submit(()->{finishTransfer(path);return null;})));
+                    progress.render(0,label,false,true);
+                    if(pending.size()>=4){
+                        progress.render(0,"ожидание проверки переданных файлов",true,true);
+                        awaitVerification(pending.removeFirst());
+                    }
+                }
+            }catch(Exception e){failure=e;}
+            finally{
+                // Even if a later transfer fails, settle earlier confirmations.
+                if(!pending.isEmpty()&&!closed)progress.render(0,"ожидание проверки переданных файлов",true,true);
+                while(!pending.isEmpty()&&!closed){
+                    try{awaitVerification(pending.removeFirst());}
+                    catch(Exception e){if(failure==null)failure=e;}
+                }
+                verifier.shutdownNow();
+            }
+            if(closed)return;
+            int excludedCount=skipped;
+            Exception error=failure;
+            post(()->{
+                endUpload();
+                if(error!=null){
+                    status.setText("Загрузка остановлена. "+(error instanceof Problem?
+                        error.getMessage():"Проверьте связь и повторите сверку."));
+                }else toast(excludedCount==0?"Загрузка завершена":
+                    "Загрузка завершена. Исключено на сервере: "+excludedCount);
+            });
+        });
+    }
+    private String transfer(Photo f,UploadProgress progress,String label)throws Exception{
+        JSONObject meta=new JSONObject().put("name",f.name).put("folder",f.target)
+            .put("size",f.size).put("mtime",f.mtime);
+        JSONObject inspect=new JSONObject().put("folder",f.target).put("files",new JSONArray().put(meta));
+        if(!"new".equals(request("upload/check",inspect,-1).getJSONArray("results").getJSONObject(0).getString("status"))){
+            int pos=f.name.lastIndexOf('.');
+            meta.put("name",f.name.substring(0,pos)+"-"+f.sha.substring(0,12)+f.name.substring(pos));
+        }
+        String id=request("upload/start",meta,-1).getString("id");
+        if(!id.matches("[0-9a-f]{32}"))throw new IOException();
+        String path="upload/"+id+"/";
+        boolean handedOff=false;
+        try(InputStream in=open(f)){
+            MessageDigest hash=digest();
+            long offset=0;
+            byte[] buf=new byte[2097152];
+            while(offset<f.size){
+                int len=(int)Math.min(buf.length,f.size-offset);
+                for(int at=0;at<len;){
+                    check();
+                    int n=in.read(buf,at,len-at);
+                    if(n<=0)throw new EOFException();
+                    at+=n;
+                }
+                hash.update(buf,0,len);
+                long next=request(path+"chunk",len==buf.length?buf:Arrays.copyOf(buf,len),offset).getLong("offset");
+                if(next!=offset+len)throw new IOException();
+                offset=next;
+                progress.render(offset,label,false,false);
+            }
+            if(in.read()!=-1||!hex(hash.digest()).equals(f.sha)){
+                db.delete("files","uri=?",new String[]{f.uri.toString()});
+                throw new Problem("Файл изменился. Повторите сверку.");
+            }
+            // All bytes and the original local hash are confirmed; server
+            // verification is handed to the independent finish executor.
+            handedOff=true;
+            return path;
+        }finally{
+            if(!handedOff&&!closed)try{request(path+"cancel",new JSONObject(),-1);}catch(Exception ignored){}
+        }
+    }
+    private void check()throws IOException{
+        if(closed||(deadline>0 && SystemClock.elapsedRealtime()>=deadline)||Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+    }
+    private static class Problem extends IOException {Problem(String message){super(message);}}
+    private JSONObject request(String path,Object body,long offset)throws Exception{
+        check();
+        HttpURLConnection c=(HttpURLConnection)new URL(ShareActivity.HOME+"api/"+path).openConnection();
+        connections.add(c);
+        try{
+            check();
+            c.setInstanceFollowRedirects(false);c.setUseCaches(false);
+            boolean readiness=path.equals("upload/folders");
+            c.setConnectTimeout(readiness?5000:12000);
+            c.setReadTimeout(readiness?10000:path.endsWith("/finish")?3600000:90000);
+            c.setRequestProperty("Cookie",cookie);
+            c.setRequestProperty("X-Requested-With","photocloud");
+            c.setRequestProperty("X-Poll","1");
+            if(body!=null){
+                c.setDoOutput(true);c.setRequestMethod("POST");
+                byte[] bytes=body instanceof byte[]?(byte[])body:body.toString().getBytes("UTF-8");
+                c.setRequestProperty("Content-Type",offset>=0?"application/octet-stream":"application/json");
+                if(offset>=0)c.setRequestProperty("X-Upload-Offset",Long.toString(offset));
+                c.setFixedLengthStreamingMode(bytes.length);
+                try(OutputStream out=c.getOutputStream()){out.write(bytes);}
+            }
+            int code=c.getResponseCode();
+            if(code==401||code==403){post(this::lock);throw new IOException();}
+            if(code!=200){
+                if(code==409)throw new Problem("ПК недоступен или файл уже существует. Повторите сверку.");
+                if(code==400)throw new Problem("Проверьте имя и папку назначения.");
+                throw new IOException();
+            }
+            try(InputStream in=c.getInputStream()){
+                ByteArrayOutputStream data=new ByteArrayOutputStream();
+                byte[] buf=new byte[16384];int n;
+                while((n=in.read(buf))!=-1){
+                    check();
+                    if(data.size()+n>32*1024*1024)throw new IOException();
+                    data.write(buf,0,n);
+                }
+                return new JSONObject(data.toString("UTF-8"));
+            }
+        }finally{connections.remove(c);c.disconnect();}
+    }
+    private class ViewMode extends ImageButton {
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        ViewMode(){super(SyncActivity.this);}
+        @Override protected void onDraw(Canvas c){
+            super.onDraw(c);
+            c.save();c.translate(getWidth()/2f-dp(12),getHeight()/2f-dp(12));
+            c.scale(dp(24)/24f,dp(24)/24f);
+            paint.setColor(status.getCurrentTextColor());paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.8f);paint.setStrokeCap(Paint.Cap.ROUND);
+            if(gridMode){
+                for(int y=4;y<=20;y+=8){c.drawRect(2,y-2,6,y+2,paint);c.drawLine(10,y,22,y,paint);}
+            }else{
+                for(int y=2;y<=14;y+=12)for(int x=2;x<=14;x+=12)c.drawRoundRect(x,y,x+8,y+8,1,1,paint);
+            }
+            c.restore();
+        }
+    }
+    private void bindPreview(ImageView image,Photo f,int pixels){
+        if(image.getTag()==f)return;
+        image.setTag(f);image.setImageDrawable(null);
+        previews.execute(()->{
+            if(closed)return;
+            try{
+                Bitmap bmp=getContentResolver().loadThumbnail(f.uri,new Size(pixels,pixels),null);
+                post(()->{if(image.getTag()==f)image.setImageBitmap(bmp);});
+            }catch(Exception ignored){}
+        });
+    }
+    private CheckBox mediaCheck(){
+        CheckBox box=new CheckBox(this);
+        box.setClickable(false);box.setFocusable(false);
+        box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return box;
+    }
+    private void bindSelection(View view,CheckBox box,Photo f){
+        boolean enabled=!busy&&selectable(f);
+        box.setEnabled(enabled);box.setChecked(f.selected);
+        view.setContentDescription(f.name+", "+f.state+", "+(f.selected?"Выбрано":"Не выбрано"));
+        view.setOnClickListener(v->{
+            if(!busy&&selectable(f)){
+                f.selected=!f.selected;box.setChecked(f.selected);
+                v.setContentDescription(f.name+", "+f.state+", "+(f.selected?"Выбрано":"Не выбрано"));
+                summary();
+            }
+        });
+    }
+    // Same thresholds as app.js: 450 ms, 10 dp movement, 15% inner hit area,
+    // sampled every 1/6 tile, 70 dp edge zone with up to 24 dp/frame scrolling.
+    private final class SelectionSurface extends FrameLayout {
+        float downX,downY,lastX,lastY;
+        boolean pending,dragging,add;
+        int pointer=-1;
+        Photo anchor,lastHit;
+        final Map<Photo,Boolean> originalSelection=new IdentityHashMap<>();
+        final Set<Photo> applied=Collections.newSetFromMap(new IdentityHashMap<Photo,Boolean>());
+        final Runnable hold=()->beginDrag();
+        final Runnable edge=()->autoScroll();
+        SelectionSurface(){super(SyncActivity.this);}
+        AbsListView active(){return gridMode?grid:list;}
+        View hit(float x,float y,boolean inner){
+            AbsListView a=active();
+            if(a==null||x<0||x>=getWidth()||y<0||y>=getHeight())return null;
+            for(int i=0;i<a.getChildCount();i++){
+                View v=a.getChildAt(i);
+                float left=v.getLeft()+a.getLeft(),top=v.getTop()+a.getTop();
+                float m=inner?Math.min(v.getWidth(),v.getHeight())*.15f:0;
+                if(x>left+m&&x<left+v.getWidth()-m&&y>top+m&&y<top+v.getHeight()-m)return v;
+            }
+            return null;
+        }
+        Photo photo(View v){
+            if(v==null)return null;
+            int p=active().getPositionForView(v);
+            return p>=0&&p<entries.size()?entries.get(p):null;
+        }
+        void mark(View v){
+            Photo f=photo(v);
+            // Do not count consecutive samples inside the same tile, including
+            // the neutral 15% margins. Re-entering after another tile counts once.
+            if(f==null||f==lastHit)return;
+            lastHit=f;
+            if(!selectable(f))return;
+            if(!originalSelection.containsKey(f))originalSelection.put(f,f.selected);
+            boolean next;
+            if(applied.remove(f))next=originalSelection.get(f);
+            else{applied.add(f);next=add;}
+            if(f.selected==next)return;
+            f.selected=next;
+            CheckBox box=v instanceof MediaTile?((MediaTile)v).box:(CheckBox)((LinearLayout)v).getChildAt(3);
+            box.setChecked(next);
+            v.setContentDescription(f.name+", "+f.state+", "+(next?"Выбрано":"Не выбрано"));
+        }
+        void beginDrag(){
+            if(!pending||busy||closed||anchor==null)return;
+            View v=hit(downX,downY,false);
+            if(photo(v)!=anchor){pending=false;return;}
+            pending=false;dragging=true;add=!anchor.selected;
+            lastHit=null;originalSelection.clear();applied.clear();
+            MotionEvent cancel=MotionEvent.obtain(SystemClock.uptimeMillis(),SystemClock.uptimeMillis(),MotionEvent.ACTION_CANCEL,downX,downY,0);
+            super.dispatchTouchEvent(cancel);cancel.recycle();
+            getParent().requestDisallowInterceptTouchEvent(true);
+            mark(v);lastX=downX;lastY=downY;
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            updateActions();postOnAnimation(edge);
+        }
+        void sweep(float x,float y){
+            AbsListView a=active();
+            int h=a.getChildCount()>0?a.getChildAt(0).getHeight():dp(60);
+            int steps=Math.max(1,(int)Math.ceil(Math.hypot(x-lastX,y-lastY)/Math.max(dp(4),h/6f)));
+            for(int i=1;i<=steps;i++)mark(hit(lastX+(x-lastX)*i/steps,lastY+(y-lastY)*i/steps,true));
+            lastX=x;lastY=y;updateActions();
+        }
+        void autoScroll(){
+            if(!dragging)return;
+            int zone=dp(70),dy=0;
+            if(lastY<zone)dy=-(int)Math.ceil((zone-lastY)/4);
+            else if(lastY>getHeight()-zone)dy=(int)Math.ceil((lastY-getHeight()+zone)/4);
+            dy=Math.max(-dp(24),Math.min(dp(24),dy));
+            AbsListView a=active();
+            if(dy!=0&&a.canScrollVertically(dy)){
+                float x=lastX,y=lastY;
+                a.scrollListBy(dy);
+                lastY=y-dy;sweep(x,y);
+            }
+            postOnAnimation(edge);
+        }
+        void cancelGesture(){
+            removeCallbacks(hold);removeCallbacks(edge);
+            pending=false;dragging=false;pointer=-1;anchor=null;lastHit=null;
+            originalSelection.clear();applied.clear();
+        }
+        @Override public boolean dispatchTouchEvent(MotionEvent e){
+            int action=e.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN){
+                cancelGesture();
+                pointer=e.getPointerId(0);downX=e.getX();downY=e.getY();
+                anchor=photo(hit(downX,downY,false));
+                if(!busy&&anchor!=null&&selectable(anchor)){pending=true;postDelayed(hold,450);}
+            }else if(action==MotionEvent.ACTION_POINTER_DOWN){
+                boolean was=dragging;cancelGesture();if(was)return true;
+            }else if(action==MotionEvent.ACTION_MOVE){
+                int i=e.findPointerIndex(pointer);
+                if(i>=0){
+                    float x=e.getX(i),y=e.getY(i);
+                    if(pending&&Math.hypot(x-downX,y-downY)>dp(10)){pending=false;removeCallbacks(hold);}
+                    if(dragging){sweep(x,y);return true;}
+                }
+            }else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
+                boolean was=dragging;cancelGesture();
+                if(was){refreshViews();summary();return true;}
+            }
+            return super.dispatchTouchEvent(e);
+        }
+    }
+    private abstract class MediaAdapter extends BaseAdapter {
+        public int getCount(){return entries.size();}
+        public Photo getItem(int i){return entries.get(i);}
+        public long getItemId(int i){return i;}
+    }
+    private class Rows extends MediaAdapter {
+        public View getView(int i,View view,ViewGroup parent){
+            Photo f=getItem(i);
+            LinearLayout row;
+            if(view==null){
+                row=new LinearLayout(SyncActivity.this);
+                row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(0,dp(6),0,dp(6));
+                ImageView thumb=new ImageView(SyncActivity.this);
+                thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);row.addView(thumb,dp(60),dp(60));
+                TextView text=new TextView(SyncActivity.this);text.setPadding(dp(8),0,0,0);
+                row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
+                row.addView(new Cloud(),dp(36),dp(36));
+                row.addView(mediaCheck());
+            }else row=(LinearLayout)view;
+            bindPreview((ImageView)row.getChildAt(0),f,dp(60));
+            TextView label=(TextView)row.getChildAt(1);
+            label.setText(f.name+"\n"+dateLabel(f)+f.state+" · "+f.folder);
+            Cloud cloud=(Cloud)row.getChildAt(2);cloud.state=f.state;cloud.invalidate();
+            bindSelection(row,(CheckBox)row.getChildAt(3),f);
+            return row;
+        }
+    }
+    private class MediaTile extends LinearLayout {
+        final ImageView thumb;
+        final TextView label;
+        final CheckBox box;
+        final Cloud cloud;
+        MediaTile(){
+            super(SyncActivity.this);setOrientation(VERTICAL);
+            FrameLayout square=new FrameLayout(getContext()){
+                @Override protected void onMeasure(int w,int h){
+                    super.onMeasure(w,MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(w),MeasureSpec.EXACTLY));
+                }
+            };
+            thumb=new ImageView(getContext());thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumb.setBackgroundColor(0xff202328);
+            square.addView(thumb,new FrameLayout.LayoutParams(-1,-1));
+            box=mediaCheck();
+            box.setBackground(null);
+            box.setGravity(Gravity.CENTER);
+            box.setButtonTintList(new android.content.res.ColorStateList(
+                new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{android.R.attr.state_checked},new int[]{}},
+                new int[]{0xff8b9096,0xffffb74d,0xffffffff}));
+            FrameLayout.LayoutParams checkParams=new FrameLayout.LayoutParams(dp(40),dp(40),Gravity.TOP|Gravity.RIGHT);
+            checkParams.setMargins(0,dp(4),dp(4),0);
+            square.addView(box,checkParams);
+            cloud=new Cloud();
+            cloud.setLayerType(View.LAYER_TYPE_SOFTWARE,null);
+            cloud.paint.setShadowLayer(1.5f,0f,0f,0xff000000);
+            FrameLayout.LayoutParams cloudParams=new FrameLayout.LayoutParams(dp(28),dp(28),Gravity.TOP|Gravity.LEFT);
+            cloudParams.setMargins(dp(5),dp(5),0,0);
+            square.addView(cloud,cloudParams);
+            addView(square,new LinearLayout.LayoutParams(-1,-2));
+            label=new TextView(getContext());label.setTextSize(11);label.setSingleLine(true);
+            label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);label.setGravity(Gravity.CENTER);
+            addView(label,new LinearLayout.LayoutParams(-1,-2));
+        }
+        void bind(Photo f){
+            bindPreview(thumb,f,dp(180));
+            label.setText(f.name);
+            thumb.setAlpha(OK.equals(f.state)||IGNORE.equals(f.state)||SERVER_IGNORE.equals(f.state)?0.55f:1f);
+            cloud.state=f.state;cloud.invalidate();
+            bindSelection(this,box,f);
+        }
+    }
+    private class MediaTiles extends MediaAdapter {
+        public View getView(int i,View view,ViewGroup parent){
+            MediaTile tile=view==null?new MediaTile():(MediaTile)view;
+            tile.bind(getItem(i));return tile;
+        }
+    }
+    private class Cloud extends View {
+        String state;
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        Cloud(){super(SyncActivity.this);}
+        @Override protected void onDraw(Canvas c){
+            c.scale(getWidth()/32f,getHeight()/32f);
+            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.8f);paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setColor(OK.equals(state)?0xff61dba1:NEW.equals(state)?0xff78baff:ERROR.equals(state)?0xffff8279:0xffb3b6bc);
+            Path p=new Path();p.moveTo(9,24);p.cubicTo(1,24,1,13,8,13);p.cubicTo(10,3,23,4,24,14);
+            p.cubicTo(31,14,31,24,24,24);p.close();c.drawPath(p,paint);
+            if(OK.equals(state)){c.drawLine(12,16,15,19,paint);c.drawLine(15,19,20,13,paint);}
+            else if(NEW.equals(state)){c.drawLine(16,20,16,12,paint);c.drawLine(13,15,16,12,paint);c.drawLine(16,12,19,15,paint);}
+            else if(ERROR.equals(state)||REVIEW.equals(state)||MISSING.equals(state)){
+                c.drawLine(16,12,16,16,paint);c.drawPoint(16,20,paint);
+            }else c.drawLine(7,6,25,27,paint);
+        }
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        if(deadline>0 && SystemClock.elapsedRealtime()>=deadline){lock();return;}
+        foreground=true;
+        if(authenticated&&!busy){
+            pcState=PcState.CHECKING;
+            updateActions();
+        }
+        schedulePcPoll(0);
+    }
+    @Override protected void onStop(){
+        super.onStop();
+        foreground=false;
+        ui.removeCallbacks(pcPoll);
+        // Keep the existing screen and its state when the task is merely backgrounded.
+    }
+    @Override protected void onDestroy(){
+        closed=true;
+        if(selectionSurface!=null)selectionSurface.cancelGesture();
+        ui.removeCallbacksAndMessages(null);
+        for(HttpURLConnection c:connections)new Thread(c::disconnect).start();
+        previews.shutdownNow();
+        worker.execute(()->{if(db!=null)db.close();});
+        worker.shutdown();
+        super.onDestroy();
+    }
+}

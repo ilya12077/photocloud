@@ -89,6 +89,74 @@ class DirectUploadTests(unittest.TestCase):
         self.queue.finish(active["id"], "admin")
         self.assertEqual(len(self.queue.verified_list()), 7)
 
+    def test_upload_can_write_while_previous_file_is_verifying(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+
+        first = self.queue.start("admin", "large.mp4", "", 4, 1700000000)["id"]
+        self.queue.chunk(first, "admin", 0, b"data")
+        reading, release = threading.Event(), threading.Event()
+        original = self.queue._verify_read
+
+        def pause(item, source):
+            reading.set()
+            if not release.wait(5):
+                raise TimeoutError("test verification blocked")
+            return original(item, source)
+
+        with patch.object(self.queue, "_verify_read", side_effect=pause), ThreadPoolExecutor(2) as pool:
+            verifying = pool.submit(self.queue.finish, first, "admin")
+            try:
+                self.assertTrue(reading.wait(2))
+                self.assertIsNone(self.queue.get(first))
+                second = pool.submit(self.queue.start, "admin", "next.jpg", "", 3, 1700000000).result(2)["id"]
+                self.assertEqual(pool.submit(self.queue.chunk, second, "admin", 0, b"abc").result(2), 3)
+                self.assertFalse(verifying.done())
+            finally:
+                release.set()
+            self.assertEqual(verifying.result(5)["sha"], hashlib.sha256(b"data").hexdigest())
+            self.assertEqual(self.queue.finish(second, "admin")["state"], "ready")
+
+    def test_corrupted_pc_copy_is_not_published(self):
+        ident = self.queue.start("admin", "corrupt.mp4", "", 4, 1700000000)["id"]
+        self.queue.chunk(ident, "admin", 0, b"data")
+        part = self.pc / "Restored" / UPLOAD_PREFIX / ident / "corrupt.mp4.photocloud-part"
+        part.write_bytes(b"oops")
+        with self.assertRaisesRegex(OSError, "SHA-256"):
+            self.queue.finish(ident, "admin")
+        self.assertNotIn(ident, self.queue.active)
+        self.assertIsNone(self.queue.get(ident))
+        self.assertFalse(part.exists())
+
+    def test_cancel_during_verification_never_publishes_manifest(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+
+        ident = self.queue.start("admin", "cancel.mp4", "", 4, 1700000000)["id"]
+        self.queue.chunk(ident, "admin", 0, b"data")
+        reading, release = threading.Event(), threading.Event()
+        original = self.queue._verify_read
+        def pause(item, source):
+            reading.set()
+            if not release.wait(5):
+                raise TimeoutError("test verification blocked")
+            return original(item, source)
+        with patch.object(self.queue, "_verify_read", side_effect=pause), ThreadPoolExecutor(1) as pool:
+            verifying = pool.submit(self.queue.finish, ident, "admin")
+            try:
+                self.assertTrue(reading.wait(2))
+                self.assertFalse(self.queue.cancel(ident, "other"))
+                self.assertTrue(self.queue.cancel(ident, "admin"))
+            finally:
+                release.set()
+            with self.assertRaises(ValueError):
+                verifying.result(5)
+        self.assertNotIn(ident, self.queue.active)
+        self.assertIsNone(self.queue.get(ident))
+        self.assertFalse((self.pc / "Restored" / UPLOAD_PREFIX / ident / "cancel.mp4").exists())
+
     def test_uploaded_video_is_seekable_at_end(self):
         content = b"start" + b"x" * (5 * 1024 * 1024) + b"moov-at-end"
         ident, item = self.upload("clip.mp4", content)

@@ -25,7 +25,7 @@ import java.io.InputStream;
 import java.util.*;
 
 public final class ShareActivity extends Activity {
-    private static final String HOME = "https://photocloud.bestserverever.ru/";
+    static final String HOME = "https://photocloud.bestserverever.ru/";
     private final Set<Uri> shared = new LinkedHashSet<>();
     private WebView web;
     private ValueCallback<Uri[]> picker;
@@ -83,10 +83,11 @@ public final class ShareActivity extends Activity {
         if (Intent.ACTION_VIEW.equals(intent.getAction())) {
             String url = callbackUrl(intent);
             if (url != null && web != null) web.loadUrl(url);
-        } else {
+        } else if (Intent.ACTION_SEND.equals(intent.getAction()) || Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
             setIntent(intent);
             recreate();
         }
+        // Launcher/task re-entry must not recreate the WebView or dismiss settings.
     }
 
     @Override public void onCreate(Bundle state) {
@@ -141,61 +142,6 @@ public final class ShareActivity extends Activity {
         if (code==1) open();
     }
 
-    // Independent of WebView cookies and login. Never follow URLs supplied by release metadata.
-    private void checkForUpdate() {
-        new Thread(() -> {
-            java.net.HttpURLConnection conn = null;
-            try {
-                long installed = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
-                conn = (java.net.HttpURLConnection) new java.net.URL(
-                    "https://api.github.com/repos/ilya12077/photocloud/releases?per_page=20").openConnection();
-                conn.setConnectTimeout(6000);
-                conn.setReadTimeout(8000);
-                conn.setInstanceFollowRedirects(false);
-                conn.setRequestProperty("User-Agent", "PhotoCloud-Android");
-                if (conn.getResponseCode() != 200) return;
-                java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
-                try (InputStream input = conn.getInputStream()) {
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = input.read(buf)) != -1) {
-                        if (data.size() + n > 1048576) return;
-                        data.write(buf, 0, n);
-                    }
-                }
-                org.json.JSONArray list = new org.json.JSONArray(data.toString("UTF-8"));
-                long newest = installed;
-                for (int i = 0; i < list.length(); i++) {
-                    org.json.JSONObject release = list.getJSONObject(i);
-                    String tag = release.optString("tag_name");
-                    if (release.optBoolean("draft") || release.optBoolean("prerelease")
-                            || !tag.matches("android-v[1-9][0-9]{0,9}")) continue;
-                    org.json.JSONArray assets = release.getJSONArray("assets");
-                    for (int j = 0; j < assets.length(); j++) {
-                        org.json.JSONObject asset = assets.getJSONObject(j);
-                        if ("PhotoCloud.apk".equals(asset.optString("name"))
-                                && "uploaded".equals(asset.optString("state")))
-                            newest = Math.max(newest, Long.parseLong(tag.substring(9)));
-                    }
-                }
-                if (newest <= installed) return;
-                final long version = newest;
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) return;
-                    new android.app.AlertDialog.Builder(this)
-                        .setTitle("Обновление PhotoCloud")
-                        .setMessage("Доступна сборка " + version + ". Скачать и установить обновление?")
-                        .setNegativeButton("Позже", null)
-                        .setPositiveButton("Обновить", (dialog, which) ->
-                            startActivity(new Intent(this, UpdateActivity.class).putExtra("version", version)))
-                        .show();
-                });
-            } catch (Exception e) {
-                android.util.Log.d("PhotoCloud", "Update check unavailable: " + e.getClass().getSimpleName());
-            } finally { if (conn != null) conn.disconnect(); }
-        }, "PhotoCloudUpdates").start();
-    }
-
     private android.os.CancellationSignal loginRequest;
 
     private void requestPasskey(String json, JavaScriptReplyProxy reply) {
@@ -237,7 +183,7 @@ public final class ShareActivity extends Activity {
 
     private void open() {
         UpdateActivity.clearOld(this, false);
-        checkForUpdate();
+        Channels.check(this, false);
         web = new WebView(this);
         // Keep fixed HTML controls inside the safe area by sizing the whole WebView.
         FrameLayout root = new FrameLayout(this);
@@ -316,6 +262,13 @@ public final class ShareActivity extends Activity {
                     if (mainFrame && trusted(view.getUrl()) && message.getType() == 0)
                         uploadEvent(message.getData());
                 });
+            WebViewCompat.addWebMessageListener(web, "PhotoCloudApp",
+                Collections.singleton(HOME.substring(0, HOME.length()-1)),
+                (view, message, origin, mainFrame, reply) -> {
+                    if (!mainFrame || !trusted(view.getUrl()) || message.getType()!=0 || !hasWindowFocus()) return;
+                    if ("settings".equals(message.getData())) Channels.settings(this);
+                    if ("sync".equals(message.getData())) startActivityForResult(new Intent(this, SyncActivity.class),3);
+                });
             WebViewCompat.addWebMessageListener(web, "PhotoCloudLogin",
                 Collections.singleton("https://photocloud.bestserverever.ru"),
                 (view, message, origin, mainFrame, reply) -> {
@@ -329,6 +282,11 @@ public final class ShareActivity extends Activity {
 
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if (request==3 && web!=null) {
+            if (trusted(web.getUrl())) web.evaluateJavascript(
+                "api('/api/me',{poll:true}).then(r=>{if(r.ok)refreshPendingGallery()}).catch(()=>showLogin())", null);
+            return;
+        }
         if (request!=2 || picker==null) return;
         List<Uri> items=new ArrayList<>();
         if (result==RESULT_OK && data!=null) {

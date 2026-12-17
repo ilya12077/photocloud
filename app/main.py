@@ -52,7 +52,7 @@ from .passkeys import Passkeys, PasskeyError, rp_for
 from .pc import PcAuth, PcError, delete_message
 from .library import Library, Photo, folder_ok
 from .sched import PRIO_GRID, PRIO_PREFETCH, PRIO_QUICK, PRIO_VIEWER, Gone, Scheduler
-from .storage import RESTORED, RestoreWriter, is_missing, is_read_error, is_connection_error, make_storage
+from .storage import MEDIA_EXT, RESTORED, RestoreWriter, is_missing, is_read_error, is_connection_error, make_storage
 from .processing import ProcessingQueue
 from .public_errors import public_error, PC_ERRORS, ADMIN_ERRORS, FILE_ERRORS
 
@@ -869,7 +869,8 @@ async def logout(request: Request):
 
 @app.get("/api/me")
 async def me(s: Session = Depends(require_user)):
-    return no_store(JSONResponse({"user": s.user, "role": s.role, "name": S.public_name,  # type: ignore[attr-defined]
+    deadline = min(s.created + sessions.max_s, s.last_seen + (sessions.idle_s if s.remember else sessions.short_s))
+    return no_store(JSONResponse({"session_left": max(0, int(deadline - time.time())), "user": s.user, "role": s.role, "name": S.public_name,  # type: ignore[attr-defined]
                                   "sizes": {"s": S.thumb_small_size, "t": S.thumb_size, "m": S.thumb_large_size},
                                   "video": bool(FFMPEG), "transcode": TRANSCODE,
                                   "can_wake": users.can_wake(s.user), "can_delete": s.role == "admin",  # type: ignore[attr-defined]
@@ -1989,6 +1990,53 @@ async def ungroup_photos(request: Request, s: Session = Depends(require_admin)):
 
 # ---------------------------------------------------------------- прямая загрузка на включённый ПК (только администратор)
 # HTTP → в памяти только 4 194 304 Б блока → SMB Restored. Никаких медиа в DATA_DIR.
+
+@app.get("/api/upload/sync")
+async def phone_sync(s: Session = Depends(require_admin)):
+    """Read the last published index and confirmed uploads without waking the PC."""
+    def snapshot():
+        photos, built = library.by_id, library.built_at
+        if not library.version:
+            raise HTTPException(503, "Индекс ещё не готов")
+        hashes = db.hashes_load()
+        damaged = _damaged_paths()
+        visible_hashes, hidden_hashes, uncertain = set(), set(), set()
+        with db.mu:
+            hidden = {row[0] for row in db.con.execute(
+                "SELECT path FROM user_hidden WHERE user=?", (s.user,))}
+            marks = {row[0] for row in db.con.execute("SELECT path FROM delete_marks")}
+            pending_marks = set(db.con.execute("SELECT id,sha FROM upload_delete_marks"))
+            catalogue = list(db.con.execute("SELECT id,sha FROM upload_catalogue"))
+            imports = list(db.con.execute("SELECT id,sha,destination FROM upload_imports"))
+            removed_versions = dict(db.con.execute("""
+                SELECT d.sha,COALESCE(v.version,0) FROM sync_deleted d
+                LEFT JOIN sync_deleted_versions v ON v.sha=d.sha"""))
+        for p in photos.values():
+            if _deleted_times.get(p.rel, -1) >= built:
+                continue
+            sha = hashes.get(p.cache_key())
+            if sha and p.rel not in damaged:
+                (hidden_hashes if p.rel in hidden or p.rel in marks else visible_hashes).add(sha)
+            else:
+                uncertain.add(p.size)
+        for ident, sha in catalogue:
+            concealed = state_path(ident, sha) in hidden or (ident, sha) in pending_marks
+            (hidden_hashes if concealed else visible_hashes).add(sha)
+        for ident, sha, destination in imports:
+            concealed = (state_path(ident, sha) in hidden or destination in hidden
+                         or destination in marks or (ident, sha) in pending_marks)
+            (hidden_hashes if concealed else visible_hashes).add(sha)
+        known = visible_hashes | hidden_hashes
+        removed = set(removed_versions) - known
+        if photos is not library.by_id or built != library.built_at:
+            raise HTTPException(503, "Индекс обновился. Повторите сверку.")
+        return JSONResponse({"user": s.user, "known": sorted(known), "removed": sorted(removed),
+                             "excluded": sorted(hidden_hashes - visible_hashes),
+                             "removed_versions": {sha: removed_versions[sha] for sha in removed},
+                             "uncertain": sorted(uncertain), "extensions": sorted(MEDIA_EXT),
+                             "partial": bool(library.skipped or library.error or library.state != "ready")})
+    return no_store(await run_in_threadpool(snapshot))
+
 
 @app.get("/api/upload/folders")
 async def upload_folders(_: Session = Depends(require_admin)):

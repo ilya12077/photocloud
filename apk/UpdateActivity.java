@@ -174,7 +174,8 @@ public final class UpdateActivity extends Activity {
     }
 
     private void fetch() throws IOException {
-        URL url = new URL("https://github.com/ilya12077/photocloud/releases/download/android-v"
+        URL url = new URL("https://github.com/ilya12077/photocloud/releases/download/"
+                + Channels.prefix(getIntent().getStringExtra("branch"))
                 + version + "/PhotoCloud.apk");
         for (int i = 0; i < 4; i++) {
             if (cancelled || !"https".equals(url.getProtocol()) || url.getUserInfo() != null

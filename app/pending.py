@@ -64,7 +64,19 @@ class PendingCatalogue:
 
     def drop(self, ident):
         with self.db.mu:
-            self._drop(self.db.con, ident)
+            con = self.db.con
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                row = con.execute("SELECT sha FROM upload_catalogue WHERE id=?", (ident,)).fetchone()
+                if row:
+                    con.execute("INSERT OR IGNORE INTO sync_deleted VALUES(?)", row)
+                    con.execute("""INSERT INTO sync_deleted_versions VALUES(?,1)
+                        ON CONFLICT(sha) DO UPDATE SET version=version+1""", row)
+                self._drop(con, ident)
+                con.execute("COMMIT")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
 
     def get(self, ident):
         rows = self.db.run("SELECT manifest,taken,info FROM upload_catalogue WHERE id=?", (ident,))
