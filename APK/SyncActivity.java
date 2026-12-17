@@ -83,6 +83,8 @@ public final class SyncActivity extends Activity {
         LinearLayout tools=new LinearLayout(this);
         folders=button("Папки",v->pick());
         tools.addView(folders);
+        exclude=button("Исключить",v->changeExclusion(true));
+        tools.addView(exclude);
         panel.addView(tools);
         status=new TextView(this);status.setText("Проверяем вход…");panel.addView(status);
         status.setOnLongClickListener(v->{
@@ -114,9 +116,8 @@ public final class SyncActivity extends Activity {
         content.addView(grid,new FrameLayout.LayoutParams(-1,-1));
         panel.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         switchMode(getPreferences(MODE_PRIVATE).getBoolean("grid",false),false);
-        exclude=button("Исключить из синхронизации",v->changeExclusion(true));
         restore=button("Вернуть в синхронизацию",v->changeExclusion(false));
-        panel.addView(exclude);panel.addView(restore);
+        panel.addView(restore);
         restore.setVisibility(View.GONE);
         send=button("Загрузить",v->confirm());
         panel.addView(send);
@@ -823,6 +824,7 @@ public final class SyncActivity extends Activity {
         final ImageView thumb;
         final TextView label;
         final CheckBox box;
+        final Cloud cloud;
         MediaTile(){
             super(SyncActivity.this);setOrientation(VERTICAL);
             FrameLayout square=new FrameLayout(getContext()){
@@ -834,15 +836,20 @@ public final class SyncActivity extends Activity {
             thumb.setBackgroundColor(0xff202328);
             square.addView(thumb,new FrameLayout.LayoutParams(-1,-1));
             box=mediaCheck();
-            android.graphics.drawable.GradientDrawable background=new android.graphics.drawable.GradientDrawable();
-            background.setColor(0xcc202328);background.setCornerRadius(dp(20));
-            box.setBackground(background);
+            box.setBackground(null);
+            box.setGravity(Gravity.CENTER);
             box.setButtonTintList(new android.content.res.ColorStateList(
                 new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{android.R.attr.state_checked},new int[]{}},
                 new int[]{0xff8b9096,0xffffb74d,0xffffffff}));
             FrameLayout.LayoutParams checkParams=new FrameLayout.LayoutParams(dp(40),dp(40),Gravity.TOP|Gravity.RIGHT);
             checkParams.setMargins(0,dp(4),dp(4),0);
             square.addView(box,checkParams);
+            cloud=new Cloud();
+            cloud.setLayerType(View.LAYER_TYPE_SOFTWARE,null);
+            cloud.paint.setShadowLayer(1.5f,0f,0f,0xff000000);
+            FrameLayout.LayoutParams cloudParams=new FrameLayout.LayoutParams(dp(28),dp(28),Gravity.TOP|Gravity.LEFT);
+            cloudParams.setMargins(dp(5),dp(5),0,0);
+            square.addView(cloud,cloudParams);
             addView(square,new LinearLayout.LayoutParams(-1,-2));
             label=new TextView(getContext());label.setTextSize(11);label.setSingleLine(true);
             label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);label.setGravity(Gravity.CENTER);
@@ -852,6 +859,7 @@ public final class SyncActivity extends Activity {
             bindPreview(thumb,f,dp(180));
             label.setText(f.name);
             thumb.setAlpha(OK.equals(f.state)||IGNORE.equals(f.state)?0.55f:1f);
+            cloud.state=f.state;cloud.invalidate();
             bindSelection(this,box,f);
         }
     }
