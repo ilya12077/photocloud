@@ -10,6 +10,10 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.widget.TextView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.os.SystemClock;
+import java.util.Locale;
 import android.widget.Toast;
 import androidx.core.content.FileProvider;
 import java.io.*;
@@ -23,6 +27,34 @@ public final class UpdateActivity extends Activity {
     private boolean installing, waitingForPermission;
     private volatile boolean cancelled;
     private long version;
+    private volatile long received, expected = -1;
+    private long lastBytes, lastTime;
+    private TextView status, details;
+    private ProgressBar bar;
+    private final Runnable tick = this::refreshProgress;
+
+    private void refreshProgress() {
+        if (cancelled || isFinishing()) return;
+        long now = SystemClock.elapsedRealtime();
+        long bytes = received, size = expected;
+        double rate = (bytes - lastBytes) * 1000.0 / Math.max(1, now - lastTime);
+        lastBytes = bytes;
+        lastTime = now;
+        render(bytes, size, rate);
+        bar.postDelayed(tick, 500);
+    }
+
+    private void render(long bytes, long size, double rate) {
+        Locale ru = Locale.forLanguageTag("ru");
+        bar.setIndeterminate(size <= 0);
+        if (size > 0) bar.setProgress((int)(bytes * 1000 / size));
+        String amount = size > 0
+            ? String.format(ru, "%.2f из %.2f МБ  ·  %d%%", bytes / 1e6, size / 1e6, 100 * bytes / size)
+            : String.format(ru, "%.2f МБ", bytes / 1e6);
+        String speed = rate >= 1e6 ? String.format(ru, "%.2f МБ/с", rate / 1e6)
+                                  : String.format(ru, "%.0f КБ/с", rate / 1000);
+        details.setText(rate < 0 ? amount : amount + "  ·  " + speed);
+    }
 
     private static File directory(Context context) {
         return new File(context.getCacheDir(), "updates");
@@ -47,10 +79,33 @@ public final class UpdateActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         version = getIntent().getLongExtra("version", 0);
-        TextView status = new TextView(this);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER);
+        int pad = Math.round(24 * getResources().getDisplayMetrics().density);
+        panel.setPadding(pad, pad, pad, pad);
+        status = new TextView(this);
+        status.setTextSize(20);
         status.setGravity(Gravity.CENTER);
-        status.setText("Скачиваем и проверяем PhotoCloud…\nНазад — отменить");
-        setContentView(status);
+        status.setText("Обновление PhotoCloud");
+        panel.addView(status);
+        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setIndeterminate(true);
+        android.content.res.ColorStateList gold = android.content.res.ColorStateList.valueOf(0xffe8a33d);
+        bar.setProgressTintList(gold);
+        bar.setIndeterminateTintList(gold);
+        panel.addView(bar, LinearLayout.LayoutParams.MATCH_PARENT, pad * 2);
+        details = new TextView(this);
+        details.setGravity(Gravity.CENTER);
+        details.setTextSize(15);
+        details.setText("Подключаемся…");
+        panel.addView(details);
+        TextView cancel = new TextView(this);
+        cancel.setPadding(0, pad, 0, 0);
+        cancel.setText("Назад — отменить");
+        panel.addView(cancel);
+        setContentView(panel);
         if (state != null && state.containsKey("install")) {
             apk = new File(directory(this), state.getString("install"));
             installing = true;
@@ -102,6 +157,11 @@ public final class UpdateActivity extends Activity {
         new Thread(() -> {
             try {
                 fetch();
+                runOnUiThread(() -> {
+                    bar.removeCallbacks(tick);
+                    status.setText("Проверяем подпись APK…");
+                    render(received, received, -1);
+                });
                 verify();
                 runOnUiThread(this::install);
             } catch (Exception e) {
@@ -138,11 +198,22 @@ public final class UpdateActivity extends Activity {
                 try (InputStream input = conn.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
                     byte[] buf = new byte[65536];
                     long total = 0;
+                    expected = size;
+                    long start = SystemClock.elapsedRealtime();
+                    runOnUiThread(() -> {
+                        if (cancelled || isFinishing()) return;
+                        status.setText("Скачиваем PhotoCloud");
+                        lastTime = start;
+                        render(0, expected, 0);
+                        bar.postDelayed(tick, 500);
+                    });
                     int n;
                     while ((n = input.read(buf)) != -1) {
                         total += n;
                         if (cancelled || total > LIMIT) throw new IOException();
+                        if (size >= 0 && total > size) throw new IOException();
                         out.write(buf, 0, n);
+                        received = total;
                     }
                     if (total == 0 || (size >= 0 && total != size)) throw new IOException();
                 }
@@ -180,6 +251,7 @@ public final class UpdateActivity extends Activity {
 
     @Override protected void onDestroy() {
         cancelled = true;
+        bar.removeCallbacks(tick);
         if (!installing && apk != null) apk.delete();
         super.onDestroy();
     }
