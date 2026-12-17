@@ -669,23 +669,36 @@ def _android_return(request: Request, provider: str):
     if request.cookies.get(OAUTH_COOKIE) == state:
         _android_oauth.pop(state, None)
         return None
-    from html import escape
     from urllib.parse import urlencode
     params = urlencode({k: q[k] for k in ("state", "code", "error") if k in q})
     link = "https://photocloud.bestserverever.ru/android/return#" + provider + "?" + params
-    return no_store(Response(
-        '<!doctype html><html lang="ru"><meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<title>PhotoCloud</title><h2>PhotoCloud</h2>'
-        f'<p><a rel="noreferrer" href="{escape(link)}">Вернуться в PhotoCloud</a></p>'
-        '<p>Завершите вход в приложении на этом телефоне.</p></html>',
-        media_type="text/html", headers={"Referrer-Policy": "no-referrer"}))
+    return no_store(RedirectResponse(link, 303, headers={"Referrer-Policy": "no-referrer"}))
 
 
 @app.get("/android/return")
 async def android_link_help():
-    return no_store(Response("В настройках Android разрешите PhotoCloud открывать поддерживаемые ссылки. "
-                             "Затем вернитесь назад и снова нажмите ссылку.", media_type="text/plain"))
+    return no_store(Response(
+        '<!doctype html><html lang="ru"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>PhotoCloud</title><h2>PhotoCloud</h2>'
+        '<p><a id="open" hidden>Вернуться в PhotoCloud</a></p>'
+        '<p>Если переход не сработал, разрешите PhotoCloud открывать поддерживаемые ссылки '
+        'в настройках Android и повторите вход.</p>'
+        '<script src="/android/return.js"></script></html>',
+        media_type="text/html", headers={"Referrer-Policy": "no-referrer"}))
+
+
+@app.get("/android/return.js")
+async def android_link_script():
+    return no_store(Response("""
+    const fragment = location.hash.slice(1);
+    if (/^(google|yandex)[?][a-zA-Z0-9_%&=+.-]+$/.test(fragment)) {
+      const link = document.getElementById('open');
+      link.href = 'intent://photocloud.bestserverever.ru/android/return#' + fragment
+        + '#Intent;scheme=https;package=ru.photocloud.share;end';
+      link.hidden = false;
+    }
+    """, media_type="application/javascript"))
 
 
 @app.get("/auth/google")
