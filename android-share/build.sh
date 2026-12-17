@@ -4,7 +4,7 @@ sdk="${ANDROID_HOME:?Set ANDROID_HOME}"
 jar="$sdk/platforms/android-35/android.jar"
 export PATH="$sdk/build-tools/35.0.0:$PATH"
 mkdir -p out/classes
-javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$jar" -d out/classes ShareActivity.java
+javac -encoding UTF-8 --release 8 -classpath "$jar" -d out/classes ShareActivity.java
 d8 --min-api 29 --lib "$jar" --output out out/classes/ru/photocloud/share/*.class
 aapt2 link -I "$jar" --manifest AndroidManifest.xml -o out/base.apk
 (cd out && zip -q -0 base.apk classes.dex)
