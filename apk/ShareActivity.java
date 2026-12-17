@@ -400,7 +400,7 @@ public final class ShareActivity extends Activity {
                 : new Intent(this, ShareActivity.class).setAction(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
             android.app.Notification.Builder b = new android.app.Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.ic_upload_cloud).setColor(0xff000000).setOnlyAlertOnce(true)
+                .setSmallIcon(R.drawable.ic_upload_cloud).setColor(getColor(R.color.icon_background)).setOnlyAlertOnce(true)
                 .setContentIntent(android.app.PendingIntent.getActivity(this, sync ? 1 : 0, open, android.app.PendingIntent.FLAG_IMMUTABLE))
                 .setContentTitle("PhotoCloud · Загрузка").setContentText("Подготовка файлов")
                 .setOngoing(true).setShowWhen(false);
