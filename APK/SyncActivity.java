@@ -33,7 +33,7 @@ public final class SyncActivity extends Activity {
     private SharedPreferences prefs;
     private SQLiteDatabase db;
     private TextView status;
-    private Button folders, send, selectAll, exclude, restore;
+    private Button folders, send, selectAll, exclude;
     private ListView list;
     private GridView grid;
     private ViewMode mode;
@@ -83,7 +83,7 @@ public final class SyncActivity extends Activity {
         LinearLayout tools=new LinearLayout(this);
         folders=button("Папки",v->pick());
         tools.addView(folders);
-        exclude=button("Исключить",v->changeExclusion(true));
+        exclude=button("Исключить",v->changeSelectedExclusion());
         tools.addView(exclude);
         panel.addView(tools);
         status=new TextView(this);status.setText("Проверяем вход…");panel.addView(status);
@@ -116,9 +116,6 @@ public final class SyncActivity extends Activity {
         content.addView(grid,new FrameLayout.LayoutParams(-1,-1));
         panel.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         switchMode(getPreferences(MODE_PRIVATE).getBoolean("grid",false),false);
-        restore=button("Вернуть в синхронизацию",v->changeExclusion(false));
-        panel.addView(restore);
-        restore.setVisibility(View.GONE);
         send=button("Загрузить",v->confirm());
         panel.addView(send);
         setContentView(panel);
@@ -554,11 +551,21 @@ public final class SyncActivity extends Activity {
         }
         selectAll.setText(available>0&&available==selected?"Снять выделение":"Выбрать всё");
         selectAll.setEnabled(!busy&&available>0);
-        exclude.setEnabled(!busy&&!partial&&toUpload>0);
-        restore.setVisibility(toRestore>0?View.VISIBLE:View.GONE);
-        restore.setEnabled(!busy&&!partial&&toRestore>0);
+        exclude.setText(toUpload==0&&toRestore>0?"Вернуть в синхронизацию":"Исключить");
+        exclude.setEnabled(!busy&&!partial&&(toUpload>0||toRestore>0));
         send.setText(String.format(Locale.getDefault(),"Загрузить %d · %.1f МБ",toUpload,bytes/1e6));
         send.setEnabled(!busy&&toUpload>0&&!partial);
+    }
+    private void changeSelectedExclusion(){
+        if(busy||partial)return;
+        boolean hasIncluded=false,hasExcluded=false;
+        for(Photo f:entries){
+            if(!f.selected||!selectable(f))continue;
+            if(uploadable(f))hasIncluded=true;
+            else if(IGNORE.equals(f.state))hasExcluded=true;
+        }
+        if(hasIncluded)changeExclusion(true);
+        else if(hasExcluded)changeExclusion(false);
     }
     private void changeExclusion(boolean ignoring){
         if(busy||partial)return;
