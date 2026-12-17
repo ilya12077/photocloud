@@ -1707,24 +1707,26 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
             raise HTTPException(409,"сначала зарегистрируйте путь переноса; обновите клиент ПК")
 
         def confirm():
-            # Нельзя доверять одному ACK ПК: читаем получившийся оригинал
-            # из доступной только на чтение шары и сверяем SHA-256.
+            # The PC hashes while copying. Verify new files in _finish_upload_imports
+            # before publishing metadata. Never trust a claim about an indexed original.
             before = storage.file_stamp(destination)
             if not before or before[0] != item["size"]:
                 raise ValueError("файл после переноса отсутствует или изменился")
-            digest = hashlib.sha256()
-            total = 0
-            with storage.open(destination) as f:
-                for part in iter(lambda: f.read(2*1024*1024), b""):
-                    total += len(part)
-                    if total > item["size"]:
-                        raise ValueError("размер файла после переноса не совпал")
-                    digest.update(part)
-            if total != item["size"] or digest.hexdigest() != item["sha"]:
-                raise ValueError("SHA-256 файла после переноса не совпал")
-            stamp = storage.file_stamp(destination)
-            if stamp is None or stamp != before or stamp[0] != total:
-                raise ValueError("файл после переноса отсутствует или изменился")
+            total, stamp = before[0], before
+            if not reserved[2]:
+                digest = hashlib.sha256()
+                total = 0
+                with storage.open(destination) as f:
+                    for part in iter(lambda: f.read(2*1024*1024), b""):
+                        total += len(part)
+                        if total > item["size"]:
+                            raise ValueError("размер файла после переноса не совпал")
+                        digest.update(part)
+                if total != item["size"] or digest.hexdigest() != item["sha"]:
+                    raise ValueError("SHA-256 файла после переноса не совпал")
+                stamp = storage.file_stamp(destination)
+                if stamp is None or stamp != before or stamp[0] != total:
+                    raise ValueError("файл после переноса отсутствует или изменился")
             with upload_queue.mu, mine.mu:
                 current = upload_queue.get(ident)
                 if current and current["sha"] != item["sha"]:
@@ -1734,7 +1736,7 @@ async def pc_upload_complete(request: Request, _: dict = Depends(require_pc)):
                 if ident in pending_catalogue.marks():
                     raise ValueError("снимите пометку на удаление перед переносом")
                 current_reservation = pending_catalogue.reservation(ident)
-                if not current_reservation or current_reservation[:2] != (item["sha"],destination):
+                if current_reservation != reserved:
                     raise ValueError("регистрация переноса изменилась")
                 pending_catalogue.commit_verified(ident, item["sha"], destination, total, int(stamp[1]))
                 # A crash or SMB error here cannot lose the server receipt.
@@ -2358,8 +2360,7 @@ def _finish_upload_imports(photos):
                 mine.reload()
             continue
         try:
-            # Повторно проверить оригинал, прежде чем привязывать результаты
-            # обработки: файл мог измениться между ACK и обходом индекса.
+            # First server-side content check for new files, before metadata promotion.
             digest = hashlib.sha256()
             with storage.open(destination) as f:
                 for part in iter(lambda: f.read(2*1024*1024), b""):
@@ -2368,7 +2369,11 @@ def _finish_upload_imports(photos):
             stamp = storage.file_stamp(destination)
             if actual != sha or not stamp or stamp[0] != size or int(stamp[1]) != mtime:
                 log.warning("перенесённый файл изменился: %s", destination)
-                # Обычный индекс обработает новую версию; старый хеш не переносим.
+                if (actual != sha and stamp and stamp[0] == size and int(stamp[1]) == mtime
+                        and reserved.get(destination.casefold()) is True):
+                    # Keep the upload reference so backup never adopts damaged bytes.
+                    db.hashes_put_many([(p.cache_key(), sha)])
+                    _hash_mismatch(p, sha, actual)
                 with mine.mu:
                     pending_catalogue.finish_import(ident, sha, destination, False)
                     mine.reload()
