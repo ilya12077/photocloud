@@ -33,7 +33,7 @@ public final class SyncActivity extends Activity {
     private SharedPreferences prefs;
     private SQLiteDatabase db;
     private TextView status;
-    private Button folders, scan, send;
+    private Button folders, send;
     private ListView list;
     private final Rows rows=new Rows();
     private final List<Photo> entries=new ArrayList<>();
@@ -77,11 +77,17 @@ public final class SyncActivity extends Activity {
         title.setText("Синхронизация");title.setTextSize(23);panel.addView(title);
         LinearLayout tools=new LinearLayout(this);
         folders=button("Папки",v->pick());
-        scan=button("Сверить",v->manualScan(false));
-        scan.setOnLongClickListener(v->{manualScan(true);return true;});
-        tools.addView(folders);tools.addView(scan);
+        tools.addView(folders);
         panel.addView(tools);
         status=new TextView(this);status.setText("Проверяем вход…");panel.addView(status);
+        status.setOnLongClickListener(v->{
+            if(busy||closed||asking)return false;
+            PopupMenu menu=new PopupMenu(this,status);
+            menu.getMenu().add(0,1,0,"Повторить сверку");
+            menu.getMenu().add(0,2,1,"Пересчитать хеши");
+            menu.setOnMenuItemClickListener(item->{manualScan(item.getItemId()==2);return true;});
+            menu.show();return true;
+        });
         list=new ListView(this);list.setAdapter(rows);
         panel.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         send=button("Загрузить",v->confirm());
@@ -131,11 +137,11 @@ public final class SyncActivity extends Activity {
         super.onRequestPermissionsResult(code,p,results);
         asking=false;
         if(!closed && hasAccess())startScan(false);
-        else status.setText("Разрешите доступ к фото и видео.");
+        else status.setText("Разрешите доступ к фото и видео. Удерживайте этот текст для повторной попытки.");
     }
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
     private void setBusy(boolean b){
-        busy=b;folders.setEnabled(!b);scan.setEnabled(!b);send.setEnabled(false);
+        busy=b;folders.setEnabled(!b);send.setEnabled(false);
         rows.notifyDataSetChanged();
     }
     private void pick(){
@@ -301,7 +307,7 @@ public final class SyncActivity extends Activity {
                     entries.addAll(result);setBusy(false);summary();
                     if(prefs.getStringSet("folders",Collections.emptySet()).isEmpty())pick();
                 });
-            }catch(Exception e){post(()->{setBusy(false);status.setText("Сверка недоступна. Проверьте связь, доступ к медиа и версию сервера beta.");});}
+            }catch(Exception e){post(()->{setBusy(false);status.setText("Сверка недоступна. Проверьте связь, доступ к медиа и версию сервера beta. Удерживайте этот текст для повтора.");});}
         });
     }
 
