@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION"/>
     <application android:roundIcon="@mipmap/ic_launcher" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
         <meta-data android:name="asset_statements" android:resource="@string/asset_statements"/>
-        <activity android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:name=".ShareActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+        <activity android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:name=".ShareActivity" android:launchMode="singleTop" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter android:label="@string/app_name" android:icon="@mipmap/ic_launcher">
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -15,6 +15,12 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="image/*"/>
                 <data android:mimeType="video/*"/>
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="photocloud.bestserverever.ru" android:path="/android/return"/>
             </intent-filter>
         </activity>
     </application>
