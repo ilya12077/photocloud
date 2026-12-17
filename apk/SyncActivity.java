@@ -38,7 +38,7 @@ public final class SyncActivity extends Activity {
     private SharedPreferences prefs;
     private SQLiteDatabase db;
     private TextView status;
-    private Button folders, send, selectAll, exclude;
+    private Button accessButton, folders, send, selectAll, exclude;
     private ListView list;
     private GridView grid;
     private ViewMode mode;
@@ -97,6 +97,9 @@ public final class SyncActivity extends Activity {
         tools.addView(exclude);
         panel.addView(tools);
         status=new TextView(this);status.setText("Проверяем вход…");panel.addView(status);
+        accessButton=button("Доступ к фото и видео",v->mediaSettings());
+        accessButton.setVisibility(View.GONE);
+        panel.addView(accessButton);
         uploadBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         uploadBar.setMax(1000);uploadBar.setVisibility(View.GONE);
         panel.addView(uploadBar,new LinearLayout.LayoutParams(-1,-2));
@@ -169,6 +172,35 @@ public final class SyncActivity extends Activity {
         return Build.VERSION.SDK_INT<33?granted("READ_EXTERNAL_STORAGE"):
             granted("READ_MEDIA_IMAGES")||granted("READ_MEDIA_VIDEO")||granted("READ_MEDIA_VISUAL_USER_SELECTED");
     }
+    private boolean fullMedia(){
+        return Build.VERSION.SDK_INT<33 ? granted("READ_EXTERNAL_STORAGE") :
+            granted("READ_MEDIA_IMAGES") && granted("READ_MEDIA_VIDEO");
+    }
+    private void mediaSettings(){mediaSettings(false);}
+    private void mediaSettings(boolean changed){
+        if(busy||closed||asking)return;
+        new AlertDialog.Builder(this).setTitle("Доступ к фото и видео")
+            .setMessage("Для сверки всех папок откройте «Разрешения» → «Фото и видео» и разрешите доступ ко всем файлам медиатеки. Можно оставить ограниченный доступ и выбрать отдельные фото и видео.")
+            .setPositiveButton("Настройки",(dialog,which)->{
+                try {
+                    startActivityForResult(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:"+getPackageName())),42);
+                } catch(ActivityNotFoundException e){permissions();}
+            })
+            .setNeutralButton("Выбрать файлы",(dialog,which)->permissions())
+            .setNegativeButton("Отмена",(dialog,which)->{if(changed)startScan(false);})
+            .setOnCancelListener(dialog->{if(changed)startScan(false);}).show();
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request!=42||closed||!authenticated)return;
+        if(hasAccess())startScan(false);
+        else noMediaAccess();
+    }
+    private void noMediaAccess(){
+        albums.clear();entries.clear();setBusy(false);
+        status.setText("Нет доступа к фото и видео. Настройки папок сохранены.");
+    }
     private void manualScan(boolean force){
         if(busy||closed||asking)return;
         if(hasAccess())startScan(force);else permissions();
@@ -187,11 +219,11 @@ public final class SyncActivity extends Activity {
         super.onRequestPermissionsResult(code,p,results);
         asking=false;
         if(!closed && hasAccess())startScan(false);
-        else status.setText("Разрешите доступ к фото и видео. Удерживайте этот текст для повторной попытки.");
+        else if(!closed)noMediaAccess();
     }
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
     private void setBusy(boolean b){
-        busy=b;folders.setEnabled(!b);send.setEnabled(false);
+        busy=b;accessButton.setVisibility(!b&&!fullMedia()?View.VISIBLE:View.GONE);folders.setEnabled(!b);send.setEnabled(false);
         refreshViews();updateActions();
         if(!b)schedulePcPoll(0);
     }
@@ -234,6 +266,7 @@ public final class SyncActivity extends Activity {
         if(busy||closed||prefs==null||isFinishing()||isDestroyed())return;
         List<String> options=new ArrayList<>(albums.keySet());
         for(String p:prefs.getStringSet("folders",Collections.emptySet()))if(!options.contains(p))options.add(p);
+        if(options.isEmpty()&&!fullMedia()){mediaSettings();return;}
         if(options.isEmpty()){toast("Нет доступных папок. Проверьте разрешения.");return;}
         FolderTiles tiles=new FolderTiles();
         ScrollView scroll=new ScrollView(this);
@@ -269,6 +302,13 @@ public final class SyncActivity extends Activity {
         }
         AlertDialog picker=new AlertDialog.Builder(this).setTitle("Папки телефона")
             .setView(scroll).setPositiveButton("Готово",null).create();
+        if(!fullMedia()){
+            picker.setButton(DialogInterface.BUTTON_NEUTRAL,"Доступ к фото",(dialog,which)->{
+                boolean changed=tiles.changed;
+                tiles.changed=false;
+                mediaSettings(changed);
+            });
+        }
         picker.setOnDismissListener(d->{if(tiles.changed&&!closed)startScan(false);});
         picker.show();
     }
@@ -319,7 +359,7 @@ public final class SyncActivity extends Activity {
             check.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));
             check.setChecked(on);
             count.setTextColor(accent);
-            count.setText("Файлов: "+albums.getOrDefault(p,0));
+            count.setText(albums.containsKey(p) ? (fullMedia()?"Файлов: ":"Видно: ")+albums.get(p) : (fullMedia()?"Не найдено":"Нет видимых"));
             path.setTextColor(Color.WHITE);
             String full=p.replaceAll("/+$","");
             int cut=full.lastIndexOf('/')+1;
@@ -719,11 +759,11 @@ public final class SyncActivity extends Activity {
             if(OK.equals(f.state))done++;
             if(ERROR.equals(f.state))errors++;
         }
-        boolean limited=Build.VERSION.SDK_INT>=33&&(!granted("READ_MEDIA_IMAGES")||!granted("READ_MEDIA_VIDEO"));
+        boolean limited=!fullMedia();
         status.setText((limited?"Доступна только часть медиатеки.\n":"")+
             (!granted("ACCESS_MEDIA_LOCATION")?"Android может скрыть GPS.\n":"")+
             (partial?"Индекс неполный. Повторите сверку позже.\n":"")+
-            (entries.isEmpty()?"Выберите папки с фото и видео.":"Загружено "+done+" из "+entries.size()+
+            (entries.isEmpty()?(limited?"Проверьте доступ к выбранным папкам.":"Выберите папки с фото и видео."):"Загружено "+done+" из "+entries.size()+
             (errors>0?" · Ошибок "+errors:"")+"\nНажмите для выбора файлов."));
         updateActions();
     }
