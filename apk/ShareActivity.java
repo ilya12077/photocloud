@@ -79,7 +79,7 @@ public final class ShareActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (Intent.ACTION_MAIN.equals(intent.getAction()) && uploading) return;
+        if (Intent.ACTION_MAIN.equals(intent.getAction()) && events.uploading) return;
         if (Intent.ACTION_VIEW.equals(intent.getAction())) {
             String url = callbackUrl(intent);
             if (url != null && web != null) web.loadUrl(url);
@@ -260,7 +260,7 @@ public final class ShareActivity extends Activity {
                 Collections.singleton("https://photocloud.bestserverever.ru"),
                 (view, message, origin, mainFrame, reply) -> {
                     if (mainFrame && trusted(view.getUrl()) && message.getType() == 0)
-                        uploadEvent(message.getData());
+                        events.send(message.getData());
                 });
             WebViewCompat.addWebMessageListener(web, "PhotoCloudApp",
                 Collections.singleton(HOME.substring(0, HOME.length()-1)),
@@ -336,30 +336,37 @@ public final class ShareActivity extends Activity {
         }).start();
     }
 
-    private boolean uploading;
-    private String previous = "";
-    private long lastTick;
-    private final String owner = java.util.UUID.randomUUID().toString();
+    private final UploadEvents events = new UploadEvents(this);
+    static final class UploadEvents {
+        private final Activity screen;
+        UploadEvents(Activity screen) { this.screen = screen; }
+        private boolean uploading;
+        private String previous = "";
+        private long lastTick;
+        private final String owner = java.util.UUID.randomUUID().toString();
 
-    private void uploadEvent(String event) {
-        if (event == null || !event.matches("start|(send|verify):([0-9]{1,2}|100)|(stop|done):[0-9]{1,4}:[0-9]{1,4}:[0-9]{1,4}")) return;
-        boolean begin = event.equals("start");
-        boolean end = event.startsWith("done:") || event.startsWith("stop:");
-        if (!begin && !uploading) return;
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (!begin && !end && now-lastTick < 1000 && event.split(":")[0].equals(previous)) return;
-        lastTick = now;
-        previous = event.split(":")[0];
-        Intent service = new Intent(this, UploadService.class).putExtra("owner", owner).putExtra("event", event);
-        try {
-            if (begin) startForegroundService(service);
-            else startService(service);
-            uploading = !end;
-        } catch (RuntimeException e) {
-            if (end) stopService(service);
-            uploading = false;
-            Toast.makeText(this, "Фоновый режим недоступен. Оставьте приложение открытым.", Toast.LENGTH_LONG).show();
+        void send(String event) {
+            if (event == null || !event.matches("start|(send|verify):([0-9]{1,2}|100)|(stop|done):[0-9]{1,9}:[0-9]{1,9}:[0-9]{1,9}")) return;
+            boolean begin = event.equals("start");
+            boolean end = event.startsWith("done:") || event.startsWith("stop:");
+            if (!begin && !uploading) return;
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (!begin && !end && now-lastTick < 1000 && event.split(":")[0].equals(previous)) return;
+            lastTick = now;
+            previous = event.split(":")[0];
+            Intent service = new Intent(screen, UploadService.class).putExtra("sync",screen instanceof SyncActivity).putExtra("owner", owner).putExtra("event", event);
+            try {
+                if (begin) screen.startForegroundService(service);
+                else screen.startService(service);
+                uploading = !end;
+            } catch (RuntimeException e) {
+                if (end) screen.stopService(service);
+                uploading = false;
+                Toast.makeText(screen, "Фоновый режим недоступен. Оставьте приложение открытым.", Toast.LENGTH_LONG).show();
+            }
         }
+
+
     }
 
     public static final class UploadService extends android.app.Service {
@@ -378,11 +385,13 @@ public final class ShareActivity extends Activity {
             android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
             nm.createNotificationChannel(new android.app.NotificationChannel(CHANNEL, "Загрузка фото и видео",
                     android.app.NotificationManager.IMPORTANCE_LOW));
-            Intent open = new Intent(this, ShareActivity.class).setAction(Intent.ACTION_MAIN)
+            boolean sync = intent.getBooleanExtra("sync", false);
+            Intent open = sync ? new Intent(this, SyncActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                : new Intent(this, ShareActivity.class).setAction(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
             android.app.Notification.Builder b = new android.app.Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_upload).setOnlyAlertOnce(true)
-                .setContentIntent(android.app.PendingIntent.getActivity(this, 0, open, android.app.PendingIntent.FLAG_IMMUTABLE))
+                .setContentIntent(android.app.PendingIntent.getActivity(this, sync ? 1 : 0, open, android.app.PendingIntent.FLAG_IMMUTABLE))
                 .setContentTitle("PhotoCloud · Загрузка").setContentText("Подготовка файлов")
                 .setOngoing(true).setShowWhen(false);
             String[] parts = event.split(":");
@@ -423,7 +432,7 @@ public final class ShareActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        if (uploading) uploadEvent("stop:0:0:0");
+        events.send("stop:0:0:0");
         if(picker!=null) { picker.onReceiveValue(null); picker=null; }
         if (loginRequest != null) loginRequest.cancel();
         if(web!=null) web.destroy();

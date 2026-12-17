@@ -808,7 +808,9 @@ public final class SyncActivity extends Activity {
             String stats="Передано "+byteSize(sent)+" из "+byteSize(total)+" · осталось "+byteSize(left)
                 +"\nСкорость "+bitrate+" · время до конца "+(checking?"проверка файла":speed>0?"≈ "+eta(left/speed):"вычисляется");
             String caption=(checking?"Проверка SHA-256 на ПК":"Передача файлов")+" · "+label;
-            post(()->{uploadBar.setProgress(pct);uploadStats.setText(stats);status.setText(caption);});
+            post(()->{
+                events.send((checking ? "verify:" : "send:") + pct/10);
+                uploadBar.setProgress(pct);uploadStats.setText(stats);status.setText(caption);});
         }
         void skip(long bytes){total=Math.max(completed,total-bytes);}
         void complete(long bytes){completed+=bytes;}
@@ -820,6 +822,8 @@ public final class SyncActivity extends Activity {
             return c.moveToFirst()&&version.equals(c.getString(0));
         }
     }
+    private final ShareActivity.UploadEvents events = new ShareActivity.UploadEvents(this);
+    private int confirmed, omitted, failed;
     private void endUpload(){
         uploadBar.setVisibility(View.GONE);uploadStats.setVisibility(View.GONE);
         resort();setBusy(false);summary();
@@ -837,6 +841,7 @@ public final class SyncActivity extends Activity {
         post(()->{f.state=OK;f.selected=false;refreshViews();});
     }
     private Exception uploadFailure(Photo f,Exception error){
+        post(()->failed++);
         PcState current=readPcState();
         post(()->{
             pcState=current;
@@ -852,6 +857,7 @@ public final class SyncActivity extends Activity {
             throw uploadFailure(pending.photo,cause instanceof Exception?(Exception)cause:new IOException(cause));
         }
         markUploaded(pending.photo);
+        post(()->confirmed++);
     }
     private void finishTransfer(String path)throws Exception{
         boolean finished=false;
@@ -865,6 +871,8 @@ public final class SyncActivity extends Activity {
     private void upload(List<Photo> batch){
         if(busy||partial||pcState!=PcState.READY)return;
         setBusy(true);
+        confirmed=omitted=failed=0;
+        events.send("start");
         uploadBar.setProgress(0);uploadBar.setVisibility(View.VISIBLE);uploadStats.setVisibility(View.VISIBLE);
         uploadStats.setText("");status.setText("Проверяем имена и состояние файлов…");
         worker.execute(()->{
@@ -876,7 +884,7 @@ public final class SyncActivity extends Activity {
             try{
                 PcState ready=readPcState();
                 if(ready!=PcState.READY){
-                    post(()->{pcState=ready;endUpload();status.setText(pcLabel(ready)+". Загрузка не начата.");});
+                    post(()->{pcState=ready;events.send("stop:0:0:0");endUpload();status.setText(pcLabel(ready)+". Загрузка не начата.");});
                     return;
                 }
                 progress.render(0,"подготовка партии",false,true);
@@ -891,12 +899,12 @@ public final class SyncActivity extends Activity {
                     String label="файл "+(++n)+"/"+batch.size()+" · "+f.name;
                     if(serverHidden.contains(f.sha)||(!known.contains(f.sha)&&removed.contains(f.sha)&&!restoredDeletion(f.sha))){
                         String state=serverHidden.contains(f.sha)?SERVER_IGNORE:IGNORE;
-                        skipped++;progress.skip(f.size);progress.render(0,label,false,true);
+                        skipped++;post(()->omitted++);progress.skip(f.size);progress.render(0,label,false,true);
                         post(()->{f.state=state;f.selected=false;refreshViews();});
                         continue;
                     }
                     if(known.contains(f.sha)){
-                        progress.skip(f.size);markUploaded(f);
+                        progress.skip(f.size);post(()->omitted++);markUploaded(f);
                         progress.render(0,label,false,true);
                         continue;
                     }
@@ -928,6 +936,7 @@ public final class SyncActivity extends Activity {
             int excludedCount=skipped;
             Exception error=failure;
             post(()->{
+                events.send((error==null?"done:":"stop:")+confirmed+":"+omitted+":"+(error==null?0:Math.max(1,failed)));
                 endUpload();
                 if(error!=null){
                     status.setText("Загрузка остановлена. "+(error instanceof Problem?
@@ -1294,6 +1303,7 @@ public final class SyncActivity extends Activity {
         previews.shutdownNow();
         worker.execute(()->{if(db!=null)db.close();});
         worker.shutdown();
+        events.send("stop:"+confirmed+":"+omitted+":"+failed);
         super.onDestroy();
     }
 }
