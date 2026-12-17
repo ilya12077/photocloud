@@ -257,29 +257,36 @@ public final class SyncActivity extends Activity {
                 snapshot();
                 List<Photo> files=photos();
                 Set<String> seen=new HashSet<>();
-                int index=0;
-                for(Photo f:files){
-                    check();
-                    int n=++index;
-                    if(n==1||n%20==0)post(()->status.setText("Проверяем "+n+" из "+files.size()));
-                    try{
-                        identify(f,force);
-                        if(!seen.add(f.sha))continue;
-                        String past=history(f.sha);
-                        if(known.contains(f.sha))f.state=OK;
-                        else if(removed.contains(f.sha))f.state=DELETED;
-                        else if(IGNORE.equals(past))f.state=IGNORE;
-                        else if(OK.equals(past))f.state=MISSING;
-                        else if(uncertain.contains(f.size))f.state=REVIEW;
-                        else f.state=NEW;
-                        f.selected=NEW.equals(f.state);
-                        if(OK.equals(f.state)&&!OK.equals(past))remember(f.sha,OK);
-                        if(!f.state.equals(f.cachedState))persist(f);
-                    }catch(Exception e){f.state=ERROR;f.sha=null;}
-                }
                 List<Photo> result=new ArrayList<>();
-                seen.clear();
-                for(Photo f:files)if(f.sha==null||seen.add(f.sha))result.add(f);
+                byte[] buffer=new byte[131072];
+                long nextUpdate=0;
+                for(int start=0;start<files.size();start+=SCAN_BATCH){
+                    check();
+                    int end=Math.min(start+SCAN_BATCH,files.size());
+                    List<Photo> batch=files.subList(start,end);
+                    if(!force)loadCache(batch);
+                    int first=result.size();
+                    List<String> hashes=new ArrayList<>();
+                    for(int i=start;i<end;i++){
+                        check();
+                        int n=i+1;
+                        long now=SystemClock.elapsedRealtime();
+                        if(i==start||now>=nextUpdate){
+                            post(()->status.setText("Проверяем "+n+" из "+files.size()));
+                            nextUpdate=now+500;
+                        }
+                        Photo f=files.get(i);
+                        try{identify(f,buffer);}
+                        catch(Exception e){check();f.state=ERROR;f.sha=null;}
+                        if(f.sha!=null){
+                            if(!seen.add(f.sha))continue;
+                            hashes.add(f.sha);
+                        }
+                        result.add(f);
+                    }
+                    check();
+                    saveBatch(result.subList(first,result.size()),hashes);
+                }
                 result.sort(Comparator.comparingInt(f->f.selected?0:OK.equals(f.state)?2:1));
                 post(()->{
                     entries.addAll(result);setBusy(false);summary();
@@ -344,24 +351,67 @@ public final class SyncActivity extends Activity {
         for(byte b:data)s.append(Character.forDigit((b>>4)&15,16)).append(Character.forDigit(b&15,16));
         return s.toString();
     }
-    private void identify(Photo f,boolean force)throws Exception{
-        if(f.size<=0||f.size>4294967296L)throw new IOException();
-        if(!force)try(Cursor c=db.rawQuery("SELECT sha,status FROM files WHERE uri=? AND stamp=?",new String[]{f.uri.toString(),f.stamp})){
-            if(c.moveToFirst()){f.sha=c.getString(0);f.cachedState=c.getString(1);return;}
+    private static final int SCAN_BATCH=100;
+    private static String placeholders(int size){
+        return String.join(",",Collections.nCopies(size,"?"));
+    }
+    private void loadCache(List<Photo> batch){
+        Map<String,Photo> byUri=new HashMap<>();
+        for(Photo f:batch)byUri.put(f.uri.toString(),f);
+        String[] keys=byUri.keySet().toArray(new String[0]);
+        try(Cursor c=db.rawQuery("SELECT uri,stamp,sha,status FROM files WHERE uri IN ("+
+                placeholders(keys.length)+")",keys)){
+            while(c.moveToNext()){
+                Photo f=byUri.get(c.getString(0));
+                if(f!=null&&f.stamp.equals(c.getString(1))){
+                    f.sha=c.getString(2);
+                    f.cachedState=c.getString(3);
+                }
+            }
         }
+    }
+    private void identify(Photo f,byte[] buf)throws Exception{
+        if(f.size<=0||f.size>4294967296L)throw new IOException();
+        if(f.sha!=null)return;
         MessageDigest hash=digest();
         long count=0;
         try(InputStream in=open(f)){
-            byte[] buf=new byte[131072];int n;
+            int n;
             while((n=in.read(buf))!=-1){check();hash.update(buf,0,n);count+=n;}
         }
         if(count!=f.size)throw new IOException();
         f.sha=hex(hash.digest());
     }
-    private String history(String sha){
-        try(Cursor c=db.rawQuery("SELECT status FROM history WHERE sha=?",new String[]{sha})){
-            return c.moveToFirst()?c.getString(0):"";
+    private void saveBatch(List<Photo> batch,List<String> hashes){
+        if(hashes.isEmpty())return;
+        Map<String,String> prior=new HashMap<>();
+        try(Cursor c=db.rawQuery("SELECT sha,status FROM history WHERE sha IN ("+
+                placeholders(hashes.size())+")",hashes.toArray(new String[0]))){
+            while(c.moveToNext())prior.put(c.getString(0),c.getString(1));
         }
+        boolean dirty=false;
+        for(Photo f:batch){
+            if(f.sha==null)continue;
+            String past=prior.get(f.sha);
+            if(known.contains(f.sha))f.state=OK;
+            else if(removed.contains(f.sha))f.state=DELETED;
+            else if(IGNORE.equals(past))f.state=IGNORE;
+            else if(OK.equals(past))f.state=MISSING;
+            else if(uncertain.contains(f.size))f.state=REVIEW;
+            else f.state=NEW;
+            f.selected=NEW.equals(f.state);
+            if(!f.state.equals(f.cachedState)||(OK.equals(f.state)&&!OK.equals(past)))dirty=true;
+        }
+        if(!dirty)return;
+        db.beginTransaction();
+        try{
+            for(Photo f:batch){
+                if(f.sha==null)continue;
+                if(OK.equals(f.state)&&!OK.equals(prior.get(f.sha)))remember(f.sha,OK);
+                if(!f.state.equals(f.cachedState))persist(f);
+            }
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
     }
     private void remember(String sha,String state){
         db.execSQL("INSERT OR REPLACE INTO history VALUES(?,?)",new Object[]{sha,state});
