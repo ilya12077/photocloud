@@ -382,16 +382,6 @@ public final class ShareActivity extends Activity {
     public static final class UploadService extends android.app.Service {
         private android.os.PowerManager.WakeLock lock;
         private String active;
-        private android.graphics.Bitmap logo;
-        private android.graphics.Bitmap logo() {
-            if (logo == null) {
-                logo = android.graphics.Bitmap.createBitmap(144,144,android.graphics.Bitmap.Config.ARGB_8888);
-                android.graphics.drawable.Drawable icon = getApplicationInfo().loadIcon(getPackageManager());
-                icon.setBounds(0,0,144,144);
-                icon.draw(new android.graphics.Canvas(logo));
-            }
-            return logo;
-        }
         private static final String CHANNEL = "uploads";
         @Override public android.os.IBinder onBind(Intent intent) { return null; }
         @Override public int onStartCommand(Intent intent, int flags, int id) {
@@ -410,7 +400,7 @@ public final class ShareActivity extends Activity {
                 : new Intent(this, ShareActivity.class).setAction(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
             android.app.Notification.Builder b = new android.app.Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.ic_upload_cloud).setLargeIcon(logo()).setColor(0xffe8a33d).setOnlyAlertOnce(true)
+                .setSmallIcon(R.drawable.ic_upload_cloud).setColor(0xff000000).setOnlyAlertOnce(true)
                 .setContentIntent(android.app.PendingIntent.getActivity(this, sync ? 1 : 0, open, android.app.PendingIntent.FLAG_IMMUTABLE))
                 .setContentTitle("PhotoCloud · Загрузка").setContentText("Подготовка файлов")
                 .setOngoing(true).setShowWhen(false);
