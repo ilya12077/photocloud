@@ -79,6 +79,7 @@ public final class ShareActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (Intent.ACTION_MAIN.equals(intent.getAction()) && uploading) return;
         if (Intent.ACTION_VIEW.equals(intent.getAction())) {
             String url = callbackUrl(intent);
             if (url != null && web != null) web.loadUrl(url);
@@ -111,6 +112,15 @@ public final class ShareActivity extends Activity {
                 finish(); return;
             }
         }
+        SharedPreferences prefs = getSharedPreferences("permissions", MODE_PRIVATE);
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("askedNotifications", false)
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("askedNotifications", true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 3);
+        } else requestMedia();
+    }
+
+    private void requestMedia() {
         if (shared.stream().anyMatch(u -> "media".equals(u.getAuthority()))
                 && checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{android.Manifest.permission.ACCESS_MEDIA_LOCATION}, 1);
@@ -127,6 +137,7 @@ public final class ShareActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code,String[] names,int[] results) {
         super.onRequestPermissionsResult(code,names,results);
+        if (code==3) requestMedia();
         if (code==1) open();
     }
 
@@ -299,6 +310,12 @@ public final class ShareActivity extends Activity {
             }
         });
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(web, "PhotoCloudUpload",
+                Collections.singleton("https://photocloud.bestserverever.ru"),
+                (view, message, origin, mainFrame, reply) -> {
+                    if (mainFrame && trusted(view.getUrl()) && message.getType() == 0)
+                        uploadEvent(message.getData());
+                });
             WebViewCompat.addWebMessageListener(web, "PhotoCloudLogin",
                 Collections.singleton("https://photocloud.bestserverever.ru"),
                 (view, message, origin, mainFrame, reply) -> {
@@ -361,7 +378,94 @@ public final class ShareActivity extends Activity {
         }).start();
     }
 
+    private boolean uploading;
+    private String previous = "";
+    private long lastTick;
+    private final String owner = java.util.UUID.randomUUID().toString();
+
+    private void uploadEvent(String event) {
+        if (event == null || !event.matches("start|(send|verify):([0-9]{1,2}|100)|(stop|done):[0-9]{1,4}:[0-9]{1,4}:[0-9]{1,4}")) return;
+        boolean begin = event.equals("start");
+        boolean end = event.startsWith("done:") || event.startsWith("stop:");
+        if (!begin && !uploading) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!begin && !end && now-lastTick < 1000 && event.split(":")[0].equals(previous)) return;
+        lastTick = now;
+        previous = event.split(":")[0];
+        Intent service = new Intent(this, UploadService.class).putExtra("owner", owner).putExtra("event", event);
+        try {
+            if (begin) startForegroundService(service);
+            else startService(service);
+            uploading = !end;
+        } catch (RuntimeException e) {
+            if (end) stopService(service);
+            uploading = false;
+            Toast.makeText(this, "Фоновый режим недоступен. Оставьте приложение открытым.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    public static final class UploadService extends android.app.Service {
+        private android.os.PowerManager.WakeLock lock;
+        private String active;
+        private static final String CHANNEL = "uploads";
+        @Override public android.os.IBinder onBind(Intent intent) { return null; }
+        @Override public int onStartCommand(Intent intent, int flags, int id) {
+            String event = intent.getStringExtra("event");
+            String owner = intent.getStringExtra("owner");
+            boolean start = "start".equals(event);
+            if (!start && !owner.equals(active)) {
+                if (active == null) stopSelf(id);
+                return START_NOT_STICKY;
+            }
+            android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
+            nm.createNotificationChannel(new android.app.NotificationChannel(CHANNEL, "Загрузка фото и видео",
+                    android.app.NotificationManager.IMPORTANCE_LOW));
+            Intent open = new Intent(this, ShareActivity.class).setAction(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            android.app.Notification.Builder b = new android.app.Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_upload).setOnlyAlertOnce(true)
+                .setContentIntent(android.app.PendingIntent.getActivity(this, 0, open, android.app.PendingIntent.FLAG_IMMUTABLE))
+                .setContentTitle("PhotoCloud · Загрузка").setContentText("Подготовка файлов")
+                .setOngoing(true).setShowWhen(false);
+            String[] parts = event.split(":");
+            if (start) {
+                active = owner;
+                nm.cancel(42);
+                if (android.os.Build.VERSION.SDK_INT >= 31)
+                    b.setForegroundServiceBehavior(android.app.Notification.FOREGROUND_SERVICE_IMMEDIATE);
+                startForeground(41, b.setProgress(100, 0, true).build(),
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                if (lock == null) {
+                    lock = getSystemService(android.os.PowerManager.class).newWakeLock(
+                        android.os.PowerManager.PARTIAL_WAKE_LOCK, "PhotoCloud:Upload");
+                    lock.setReferenceCounted(false);
+                }
+                lock.acquire(30*60*1000L);
+            } else if (parts.length == 2) {
+                int percent = Integer.parseInt(parts[1]);
+                if (lock != null) lock.acquire(30*60*1000L);
+                nm.notify(41, b.setContentText((parts[0].equals("verify") ? "Проверка на ПК · " : "Передача · ")
+                    + percent + "%").setProgress(100, percent, false).build());
+            } else {
+                active = null;
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf(id);
+                nm.notify(42, b.setOngoing(false).setAutoCancel(true)
+                    .setContentTitle(parts[0].equals("stop") ? "Загрузка остановлена" :
+                        parts[3].equals("0") ? "Загрузка завершена" : "Загрузка с ошибками")
+                    .setContentText("Загружено: " + parts[1] + " · Пропущено: " + parts[2] + " · Ошибок: " + parts[3]).build());
+            }
+            return START_NOT_STICKY;
+        }
+        @Override public void onTimeout(int startId, int type) { stopSelf(); }
+        @Override public void onDestroy() {
+            if (lock != null && lock.isHeld()) lock.release();
+            super.onDestroy();
+        }
+    }
+
     @Override protected void onDestroy() {
+        if (uploading) uploadEvent("stop:0:0:0");
         if(picker!=null) { picker.onReceiveValue(null); picker=null; }
         if (loginRequest != null) loginRequest.cancel();
         if(web!=null) web.destroy();

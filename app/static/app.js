@@ -782,6 +782,7 @@ function upProgressTracker(totalBytes) {
     const speed = seconds >= 0.3 ? Math.max(0, (last.bytes - first.bytes) / seconds) : 0;
     const left = Math.max(0, total - sent);
     $('up-progress').value = total ? Math.min(100, sent * 100 / total) : 100;
+    androidUpload((checking ? 'verify:' : 'send:') + Math.floor($('up-progress').value));
     $('up-progress-caption').textContent = (checking ? 'Проверка SHA-256 на ПК' :
       'Передача файлов') + (label ? ' · ' + label : '');
     $('up-progress-stats').textContent =
@@ -901,6 +902,9 @@ async function upCheckExif(files, signal) {
   });
 }
 
+function androidUpload(event) {
+  try { window.PhotoCloudUpload?.postMessage(event); } catch (_) {}
+}
 async function upUpload() {
   if (!UP.files.length || UP.busy) return;
   if (!await upLoadFolders() || UP.busy || !UP.files.length) return;
@@ -917,6 +921,7 @@ async function upUpload() {
   }
   ++st.pendingSeq; // Ignore a gallery poll already in flight.
   UP.busy = true; UP.abort = ctrl; UP.done = 0;
+  androidUpload('start');
   UP.folderEdited = true;
   upResetResult();
   $('up-submit').disabled = true;
@@ -1014,6 +1019,7 @@ async function upUpload() {
     if (!ctrl.signal.aborted) errors.push('Не удалось проверить дубликаты: ' + error.message);
   } finally {
     $('up-duplicate-dialog').hidden = true;
+    androidUpload([ctrl.signal.aborted ? 'stop' : 'done', UP.done, skips.length, errors.length].join(':'));
     UP.busy = false; UP.abort = null;
     $('up-cancel').hidden = true;
     UP.files = files.filter((_, i) => remaining.has(i));
