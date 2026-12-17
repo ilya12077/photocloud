@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n "${JAVA_HOME_17_X64:-}" ]]; then
+  export JAVA_HOME="$JAVA_HOME_17_X64"
+  export PATH="$JAVA_HOME/bin:$PATH"
+fi
 sdk="${ANDROID_HOME:?Set ANDROID_HOME}"
 jar="$sdk/platforms/android-35/android.jar"
 export PATH="$sdk/build-tools/35.0.0:$PATH"
