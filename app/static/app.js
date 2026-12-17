@@ -93,10 +93,11 @@ function pkCred(c) {      // ответ устройства -> JSON для се
     if (r.userHandle) o.response.userHandle = b64u.enc(r.userHandle); }
   return o;
 }
-$('lkey').hidden = !PK_OK;
+$('lkey').hidden = !(PK_OK || PK_NATIVE);
 // Safari (iPhone) разрешает ключ только сразу после нажатия: если перед вызовом ключа ждать ответа
 // сервера, он отказывает. Поэтому вызов от сервера (challenge) готовим заранее, пока открыт вход.
-const PK_WEBVIEW = /Android.*; wv\)/i.test(navigator.userAgent);
+const PK_NATIVE = !!window.PhotoCloudLogin;
+const PK_WEBVIEW = PK_NATIVE || /Android.*; wv\)/i.test(navigator.userAgent);
 const PK = { busy: false, login: null, at: 0, reg: null, cond: null, auto: false };
 // на этом устройстве уже входили по ключу (или создали его) — при входе предлагаем ключ сразу.
 // Значение — «Запомнить вход» с того раза: окно ключа появится раньше, чем успеешь нажать галочку.
@@ -120,10 +121,10 @@ function pkLoginPrep(auto = true) {
 async function pkFetchLogin(auto) {
   pkStopCond();                // новый вызов от сервера — старый (в подсказке поля) уже не подойдёт
   PK.login = null;
-  if (!PK_OK || $('login').hidden) return;
+  if (!(PK_OK || PK_NATIVE) || $('login').hidden) return;
   try {
     const o = await api('/api/passkey/login/options', { method: 'POST', body: {}, allow401: true });
-    if (o.ok) { PK.login = pkPrepOpts(await o.json()); PK.at = Date.now(); }
+    if (o.ok) { PK.login = PK_NATIVE ? await o.json() : pkPrepOpts(await o.json()); PK.at = Date.now(); }
   } catch (_) {}
   if (auto && !PK_WEBVIEW) pkAuto();
 }
@@ -152,10 +153,29 @@ async function pkAuto() {
   if (cred) { PK.login = null; pkFinish(cred, $('lr').checked); }
 }
 
-async function pkFinish(cred, remember) {
+function pkNativeLogin(options) {
+  return new Promise((resolve, reject) => {
+    const bridge = window.PhotoCloudLogin;
+    const timeout = setTimeout(() => done('Timeout'), 120000);
+    function done(value) {
+      clearTimeout(timeout);
+      bridge.onmessage = null;
+      try {
+        const result = JSON.parse(value);
+        if (!result?.response?.signature) throw Error();
+        resolve(result);
+      } catch (_) {
+        reject(new Error(/^[A-Za-z0-9_]{1,90}$/.test(value) ? value : 'InvalidResponse'));
+      }
+    }
+    bridge.onmessage = event => done(event.data);
+    try { bridge.postMessage(JSON.stringify(options)); } catch (_) { done('BridgeUnavailable'); }
+  });
+}
+async function pkFinish(cred, remember, native = false) {
   const btn = $('lkey'); btn.disabled = true; $('lerr').textContent = '';
   try {
-    const r = await api('/api/passkey/login', { method: 'POST', body: { credential: pkCred(cred), r: remember }, allow401: true });
+    const r = await api('/api/passkey/login', { method: 'POST', body: { credential: native ? cred : pkCred(cred), r: remember }, allow401: true });
     if (r.ok) { pkSet(remember ? 'r' : '1'); await enter(); return; }
     if (r.status !== 429) pkSet(null);           // ключ удалили — больше не предлагаем сразу
     $('lerr').textContent = r.status === 429 ? 'Слишком много попыток, подожди 15 минут'
@@ -182,6 +202,15 @@ async function pkManualLogin() {
   pkStopCond();                                                              // ключ в подсказке поля — убрать
   btn.disabled = true;
   const opt = PK.login; PK.login = null;
+  if (PK_NATIVE) {
+    try { await pkFinish(await pkNativeLogin(opt), $('lr').checked, true); }
+    catch (e) {
+      $('lerr').textContent = e.message === 'GetCredentialCancellationException' ? 'Вход отменён'
+        : 'Android не вернул ключ (' + e.message + ')';
+      await pkLoginPrep(false);
+    }
+    return;
+  }
   let cred;
   try { cred = await navigator.credentials.get({ publicKey: opt }); }        // первым делом — сразу после нажатия
   catch (e) {
