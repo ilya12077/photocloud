@@ -588,7 +588,7 @@ public final class SyncActivity extends Activity {
     private boolean selectable(Photo f){return f.sha!=null&&!OK.equals(f.state)&&!SERVER_IGNORE.equals(f.state);}
     private static long mediaDate(Photo f){return f.taken>0?f.taken:f.mtime*1000;}
     private static Comparator<Photo> mediaOrder(){
-        return Comparator.comparingInt((Photo f)->IGNORE.equals(f.state)||SERVER_IGNORE.equals(f.state)?2:OK.equals(f.state)?1:0)
+        return Comparator.comparingInt((Photo f)->IGNORE.equals(f.state)||SERVER_IGNORE.equals(f.state)?1:OK.equals(f.state)?2:0)
             .thenComparing(Comparator.comparingLong((Photo f)->mediaDate(f)).reversed());
     }
     private void resort(){entries.sort(mediaOrder());refreshViews();}
