@@ -38,7 +38,7 @@ public final class SyncActivity extends Activity {
     private SharedPreferences prefs;
     private SQLiteDatabase db;
     private TextView status;
-    private Button accessButton, folders, send, selectAll, exclude;
+    private Button folders, send, selectAll, exclude;
     private ListView list;
     private GridView grid;
     private ViewMode mode;
@@ -97,9 +97,6 @@ public final class SyncActivity extends Activity {
         tools.addView(exclude);
         panel.addView(tools);
         status=new TextView(this);status.setText("Проверяем вход…");panel.addView(status);
-        accessButton=button("Доступ к фото и видео",v->mediaSettings());
-        accessButton.setVisibility(View.GONE);
-        panel.addView(accessButton);
         uploadBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         uploadBar.setMax(1000);uploadBar.setVisibility(View.GONE);
         panel.addView(uploadBar,new LinearLayout.LayoutParams(-1,-2));
@@ -161,7 +158,7 @@ public final class SyncActivity extends Activity {
                     ui.postDelayed(this::lock,Math.max(0,deadline-SystemClock.elapsedRealtime()+1100));
                     authenticated=true;
                     setBusy(false);
-                    if(hasAccess())startScan(false);else permissions();
+                    if(hasAccess())checkMediaAccess();else permissions();
                     schedulePcPoll(0);
                 });
             }catch(Exception e){post(()->{toast("Нужен вход администратора и сервер версии 1.17.0 или новее");lock();});}
@@ -176,20 +173,27 @@ public final class SyncActivity extends Activity {
         return Build.VERSION.SDK_INT<33 ? granted("READ_EXTERNAL_STORAGE") :
             granted("READ_MEDIA_IMAGES") && granted("READ_MEDIA_VIDEO");
     }
-    private void mediaSettings(){mediaSettings(false);}
-    private void mediaSettings(boolean changed){
-        if(busy||closed||asking)return;
-        new AlertDialog.Builder(this).setTitle("Доступ к фото и видео")
-            .setMessage("Для сверки всех папок откройте «Разрешения» → «Фото и видео» и разрешите доступ ко всем файлам медиатеки. Можно оставить ограниченный доступ и выбрать отдельные фото и видео.")
+    private boolean accessExplained;
+    private void checkMediaAccess(){
+        if(closed||busy||asking)return;
+        if(fullMedia()||accessExplained){
+            if(hasAccess())startScan(false);else noMediaAccess();
+            return;
+        }
+        accessExplained=true;
+        boolean limited=hasAccess();
+        new AlertDialog.Builder(this)
+            .setTitle(limited?"Частичный доступ к фото и видео":"Нет доступа к фото и видео")
+            .setMessage((limited?"PhotoCloud видит только часть медиатеки. В выбранных папках могут не отображаться файлы. ":"")+
+                "Для сверки всей медиатеки откройте «Разрешения» → «Фото и видео» и выберите «Разрешить все».")
             .setPositiveButton("Настройки",(dialog,which)->{
                 try {
                     startActivityForResult(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.parse("package:"+getPackageName())),42);
                 } catch(ActivityNotFoundException e){permissions();}
             })
-            .setNeutralButton("Выбрать файлы",(dialog,which)->permissions())
-            .setNegativeButton("Отмена",(dialog,which)->{if(changed)startScan(false);})
-            .setOnCancelListener(dialog->{if(changed)startScan(false);}).show();
+            .setNegativeButton(limited?"Продолжить":"Позже",(dialog,which)->checkMediaAccess())
+            .setOnCancelListener(dialog->checkMediaAccess()).show();
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
@@ -218,12 +222,11 @@ public final class SyncActivity extends Activity {
     @Override public void onRequestPermissionsResult(int code,String[] p,int[] results){
         super.onRequestPermissionsResult(code,p,results);
         asking=false;
-        if(!closed && hasAccess())startScan(false);
-        else if(!closed)noMediaAccess();
+        checkMediaAccess();
     }
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
     private void setBusy(boolean b){
-        busy=b;accessButton.setVisibility(!b&&!fullMedia()?View.VISIBLE:View.GONE);folders.setEnabled(!b);send.setEnabled(false);
+        busy=b;folders.setEnabled(!b);send.setEnabled(false);
         refreshViews();updateActions();
         if(!b)schedulePcPoll(0);
     }
@@ -266,7 +269,7 @@ public final class SyncActivity extends Activity {
         if(busy||closed||prefs==null||isFinishing()||isDestroyed())return;
         List<String> options=new ArrayList<>(albums.keySet());
         for(String p:prefs.getStringSet("folders",Collections.emptySet()))if(!options.contains(p))options.add(p);
-        if(options.isEmpty()&&!fullMedia()){mediaSettings();return;}
+        if(options.isEmpty()&&!fullMedia()){toast("Нет видимых файлов. Проверьте доступ к фото и видео.");return;}
         if(options.isEmpty()){toast("Нет доступных папок. Проверьте разрешения.");return;}
         FolderTiles tiles=new FolderTiles();
         ScrollView scroll=new ScrollView(this);
@@ -302,13 +305,6 @@ public final class SyncActivity extends Activity {
         }
         AlertDialog picker=new AlertDialog.Builder(this).setTitle("Папки телефона")
             .setView(scroll).setPositiveButton("Готово",null).create();
-        if(!fullMedia()){
-            picker.setButton(DialogInterface.BUTTON_NEUTRAL,"Доступ к фото",(dialog,which)->{
-                boolean changed=tiles.changed;
-                tiles.changed=false;
-                mediaSettings(changed);
-            });
-        }
         picker.setOnDismissListener(d->{if(tiles.changed&&!closed)startScan(false);});
         picker.show();
     }
@@ -421,7 +417,7 @@ public final class SyncActivity extends Activity {
                 result.sort(mediaOrder());
                 post(()->{
                     entries.addAll(result);setBusy(false);summary();
-                    if(prefs.getStringSet("folders",Collections.emptySet()).isEmpty())pick();
+                    if(!albums.isEmpty()&&prefs.getStringSet("folders",Collections.emptySet()).isEmpty())pick();
                 });
             }catch(Exception e){post(()->{setBusy(false);status.setText("Сверка недоступна. Проверьте связь, доступ к медиа и версию сервера. Удерживайте этот текст для повтора.");});}
         });
