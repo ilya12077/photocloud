@@ -982,7 +982,9 @@ public final class SyncActivity extends Activity {
         float downX,downY,lastX,lastY;
         boolean pending,dragging,add;
         int pointer=-1;
-        Photo anchor;
+        Photo anchor,lastHit;
+        final Map<Photo,Boolean> originalSelection=new IdentityHashMap<>();
+        final Set<Photo> applied=Collections.newSetFromMap(new IdentityHashMap<Photo,Boolean>());
         final Runnable hold=()->beginDrag();
         final Runnable edge=()->autoScroll();
         SelectionSurface(){super(SyncActivity.this);}
@@ -1005,17 +1007,27 @@ public final class SyncActivity extends Activity {
         }
         void mark(View v){
             Photo f=photo(v);
-            if(f==null||!selectable(f)||f.selected==add)return;
-            f.selected=add;
+            // Do not count consecutive samples inside the same tile, including
+            // the neutral 15% margins. Re-entering after another tile counts once.
+            if(f==null||f==lastHit)return;
+            lastHit=f;
+            if(!selectable(f))return;
+            if(!originalSelection.containsKey(f))originalSelection.put(f,f.selected);
+            boolean next;
+            if(applied.remove(f))next=originalSelection.get(f);
+            else{applied.add(f);next=add;}
+            if(f.selected==next)return;
+            f.selected=next;
             CheckBox box=v instanceof MediaTile?((MediaTile)v).box:(CheckBox)((LinearLayout)v).getChildAt(3);
-            box.setChecked(add);
-            v.setContentDescription(f.name+", "+f.state+", "+(add?"Выбрано":"Не выбрано"));
+            box.setChecked(next);
+            v.setContentDescription(f.name+", "+f.state+", "+(next?"Выбрано":"Не выбрано"));
         }
         void beginDrag(){
             if(!pending||busy||closed||anchor==null)return;
             View v=hit(downX,downY,false);
             if(photo(v)!=anchor){pending=false;return;}
             pending=false;dragging=true;add=!anchor.selected;
+            lastHit=null;originalSelection.clear();applied.clear();
             MotionEvent cancel=MotionEvent.obtain(SystemClock.uptimeMillis(),SystemClock.uptimeMillis(),MotionEvent.ACTION_CANCEL,downX,downY,0);
             super.dispatchTouchEvent(cancel);cancel.recycle();
             getParent().requestDisallowInterceptTouchEvent(true);
@@ -1046,7 +1058,8 @@ public final class SyncActivity extends Activity {
         }
         void cancelGesture(){
             removeCallbacks(hold);removeCallbacks(edge);
-            pending=false;dragging=false;pointer=-1;anchor=null;
+            pending=false;dragging=false;pointer=-1;anchor=null;lastHit=null;
+            originalSelection.clear();applied.clear();
         }
         @Override public boolean dispatchTouchEvent(MotionEvent e){
             int action=e.getActionMasked();
