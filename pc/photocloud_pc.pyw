@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.28"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.29"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog==7.1.1"), ("httpx", "httpx==0.29.0"), ("PIL", "pillow==13.0.0"), ("cryptography", "cryptography==50.0.2"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -1165,6 +1165,33 @@ def watch_archive(app):
         observer.join()
 
 
+def action_styles(root):
+    style = ttk.Style(root)
+    # Native Windows button backgrounds ignore ttk colours. Keep the system
+    # theme for other widgets and use a tintable border only for these actions.
+    if "Action.border" not in style.element_names():
+        style.element_create("Action.border", "from", "clam", "border")
+    base = root.winfo_rgb(style.lookup("TFrame", "background") or root.cget("background"))
+    for name, colour, ink in (("Gallery.TButton", "#16ad59", "#104d2d"),
+                              ("Remove.TButton", "#e73535", "#861c23")):
+        rgb = root.winfo_rgb(colour)
+
+        def tint(alpha):
+            return "#" + "".join(f"{round((a + (b-a)*alpha)/257):02x}" for a, b in zip(base, rgb))
+
+        label = ("Button.label", {"sticky": "nswe"})
+        padding = ("Button.padding", {"sticky": "nswe", "children": [label]})
+        focus = ("Button.focus", {"sticky": "nswe", "children": [padding]})
+        style.layout(name, [("Action.border", {"sticky": "nswe", "children": [focus]})])
+        style.configure(name, foreground=ink, bordercolor=tint(.48), relief="flat",
+                        padding=(4, 2), anchor="center", borderwidth=1)
+        fills = [("disabled", tint(.07)), ("pressed", tint(.35)),
+                 ("active", tint(.25)), ("!disabled", tint(.16))]
+        style.map(name, background=fills, lightcolor=fills, darkcolor=fills,
+                  foreground=[("disabled", "#797979"), ("!disabled", ink)],
+                  bordercolor=[("disabled", tint(.18)), ("focus", ink), ("active", tint(.75))])
+
+
 class App:
     """Сетка рисуется на одном холсте и только видимая часть: сотни отдельных виджетов и картинок
     исчерпывают ресурсы окон Windows (пустые карточки, мусор на экране)."""
@@ -1225,6 +1252,7 @@ class App:
 
     # ---- разметка
     def _build(self) -> None:
+        action_styles(self.root)
         self.nb = ttk.Notebook(self.root)
         self.nb.pack(fill="both", expand=True)
         main = ttk.Frame(self.nb)
@@ -1247,7 +1275,7 @@ class App:
         restore_actions = ttk.Frame(self.restored_tab, padding=12)
         restore_actions.pack(fill="x")
         ttk.Button(restore_actions, text="Обновить список", command=self.load).pack(side="left")
-        ttk.Button(restore_actions, text="Применить восстановленные копии",
+        ttk.Button(restore_actions, text="Применить восстановленные копии", style="Gallery.TButton",
                    command=self.apply_restores).pack(side="left", padx=8)
         self.restored_status = ttk.Label(self.restored_tab, padding=(12, 0, 12, 8))
         self.restored_status.pack(fill="x")
@@ -1278,9 +1306,9 @@ class App:
         self.b_up_refresh.pack(side="left")
         ttk.Button(actions, text="Выделить все", command=self._up_select_all).pack(side="left", padx=(8, 4))
         ttk.Button(actions, text="Снять выделение", command=self._up_clear_selection).pack(side="left", padx=(0, 8))
-        self.b_up_move = ttk.Button(actions, text="Перенести выбранные в галерею", command=self._up_move)
+        self.b_up_move = ttk.Button(actions, text="Перенести выбранные в галерею", style="Gallery.TButton", command=self._up_move)
         self.b_up_move.pack(side="left")
-        self.b_up_delete = ttk.Button(actions, text="Удалить выбранные из загрузок", command=self._up_delete)
+        self.b_up_delete = ttk.Button(actions, text="Удалить выбранные из загрузок", style="Remove.TButton", command=self._up_delete)
         self.b_up_delete.pack(side="left", padx=(10, 0))
         self.up_status = ttk.Label(tab, text="Новые загрузки появятся здесь автоматически",
                                    padding=(12, 3, 12, 10))
@@ -1683,7 +1711,7 @@ class App:
                    command=lambda: self.marked_tree.selection_set(list(self.marked_uploads))).pack(side="left", padx=8)
         ttk.Button(actions, text="Снять выбор",
                    command=lambda: self.marked_tree.selection_remove(self.marked_tree.selection())).pack(side="left")
-        ttk.Button(actions, text="Удалить выбранные окончательно",
+        ttk.Button(actions, text="Удалить выбранные окончательно", style="Remove.TButton",
                    command=self._marked_delete).pack(side="left", padx=8)
         self.marked_status = ttk.Label(tab, text="Загрузка списка…", padding=(12, 0, 12, 8))
         self.marked_status.pack(fill="x")
@@ -1993,15 +2021,15 @@ class App:
         ttk.Button(selection, text="Выбрать все", command=lambda: self._select(True)).pack(side="left")
         ttk.Button(selection, text="Снять выбор", command=lambda: self._select(False)).pack(side="left", padx=(6, 0))
         deletion = ttk.LabelFrame(toolbar, text="Удаление и пометки", padding=(8, 5))
-        self.b_del = ttk.Button(deletion, text="Удалить выбранные в корзину", command=self.delete)
+        self.b_del = ttk.Button(deletion, text="Удалить выбранные в корзину", style="Remove.TButton", command=self.delete)
         self.b_del.pack(side="left")
         self.b_unmark = ttk.Button(deletion, text="Снять пометку на удаление", command=self.unmark)
         self.b_unmark.pack(side="left", padx=(6, 0))
         gallery = ttk.LabelFrame(toolbar, text="Галерея", padding=(8, 5))
-        self.b_restore = ttk.Button(gallery, text="Вернуть в галерею", command=self.restore)
+        self.b_restore = ttk.Button(gallery, text="Вернуть в галерею", style="Gallery.TButton", command=self.restore)
         self.b_restore.pack()
         recovery = ttk.LabelFrame(toolbar, text="Восстановление файлов", padding=(8, 5))
-        self.b_apply = ttk.Button(recovery, text="Применить восстановленные копии", command=self.apply_restores)
+        self.b_apply = ttk.Button(recovery, text="Применить восстановленные копии", style="Gallery.TButton", command=self.apply_restores)
         self.b_apply.pack(side="left")
         ttk.Label(recovery, text="SHA-256 и проверка сервера", foreground="#666").pack(side="left", padx=(8, 0))
         self._action_groups = (listing, selection, deletion, gallery, recovery)
