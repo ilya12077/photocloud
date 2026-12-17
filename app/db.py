@@ -67,6 +67,7 @@ SCHEMA = [
     # помеченные «удалить окончательно» (со страницы скрытых). Сами файлы пока не трогаются:
     # удалять с ПК будет отдельный клиент, он же решает. key (путь+размер+mtime) и sha —
     # каким файл был при пометке: изменившийся после пометки файл удалять нельзя
+    "CREATE TABLE IF NOT EXISTS sync_deleted (sha TEXT PRIMARY KEY) WITHOUT ROWID",
     """CREATE TABLE IF NOT EXISTS delete_marks (
         path TEXT PRIMARY KEY, key TEXT NOT NULL, sha TEXT, by TEXT NOT NULL, at REAL NOT NULL)""",
     # группы (стопки): в ленте — одна обложка, по нажатию раскрывается. У каждого свои.
@@ -487,6 +488,8 @@ class DB:
                     if (it.get("size") != int(size) or it.get("sha") != mark[1]
                             or it.get("at", mark[2]) != mark[2] or it.get("mtime", int(mtime)) != int(mtime)):
                         continue
+                    if mark[1]:
+                        self.con.execute("INSERT OR IGNORE INTO sync_deleted VALUES(?)", (mark[1],))
                     self.con.execute("INSERT OR REPLACE INTO backup_deleted VALUES(?,?)", (path, time.time()))
                     self.con.execute("DELETE FROM delete_marks WHERE path=?", (path,))
                     paths.append(path)

@@ -196,6 +196,7 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
                                             "delete_at": self.cat.marks()[self.ident]["delete_at"]}]})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["deleted"], [self.ident])
+        self.assertEqual(self.db.run("SELECT sha FROM sync_deleted"), [(self.item["sha"],)])
         self.assertFalse(self.source.exists())
         self.assertEqual(self.destination.read_bytes(), self.data)
 

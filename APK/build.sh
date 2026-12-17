@@ -15,7 +15,7 @@ mkdir -p out
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/src/main/java"
-cp ShareActivity.java UpdateActivity.java "$tmp/src/main/java/"
+cp ShareActivity.java UpdateActivity.java SyncActivity.java Channels.java "$tmp/src/main/java/"
 cp -r AndroidManifest.xml res "$tmp/src/main/"
 cp build.gradle settings.gradle "$tmp/"
 echo android.useAndroidX=true > "$tmp/gradle.properties"

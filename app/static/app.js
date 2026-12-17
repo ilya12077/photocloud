@@ -93,10 +93,10 @@ function pkCred(c) {      // ответ устройства -> JSON для се
     if (r.userHandle) o.response.userHandle = b64u.enc(r.userHandle); }
   return o;
 }
-$('lkey').hidden = !(PK_OK || PK_NATIVE);
 // Safari (iPhone) разрешает ключ только сразу после нажатия: если перед вызовом ключа ждать ответа
 // сервера, он отказывает. Поэтому вызов от сервера (challenge) готовим заранее, пока открыт вход.
 const PK_NATIVE = !!window.PhotoCloudLogin;
+$('lkey').hidden = !(PK_OK || PK_NATIVE);
 const PK_WEBVIEW = PK_NATIVE || /Android.*; wv\)/i.test(navigator.userAgent);
 const PK = { busy: false, login: null, at: 0, reg: null, cond: null, auto: false };
 // на этом устройстве уже входили по ключу (или создали его) — при входе предлагаем ключ сразу.
@@ -1053,8 +1053,16 @@ document.addEventListener('drop', e => {
 
 // ================================================================== меню / настройки клиента
 
+for (const action of ['sync', 'settings']) {
+  $('phone-' + action).onclick = () => {
+    hideMenu();
+    if (!UP.busy) window.PhotoCloudApp?.postMessage(action);
+  };
+}
 function hideMenu() { $('menu').hidden = true; $('menu-btn').setAttribute('aria-expanded', 'false'); }
-$('menu-btn').addEventListener('click', (e) => { e.stopPropagation(); const h = !$('menu').hidden; $('menu').hidden = h; $('menu-btn').setAttribute('aria-expanded', String(!h)); });
+$('menu-btn').addEventListener('click', (e) => { e.stopPropagation(); $('phone-settings').hidden = !window.PhotoCloudApp;
+  $('phone-sync').hidden = !window.PhotoCloudApp || st.me?.role !== 'admin';
+  const h = !$('menu').hidden; $('menu').hidden = h; $('menu-btn').setAttribute('aria-expanded', String(!h)); });
 document.addEventListener('click', (e) => { if (!$('menu').hidden && !e.target.closest('.menu-wrap')) hideMenu(); });
 
 

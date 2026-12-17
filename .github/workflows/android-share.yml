@@ -18,7 +18,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
       - name: Build and verify APK
         env:
-          PHOTOCLOUD_SIGNING: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && secrets.PHOTOCLOUD_SIGNING || '' }}
+          PHOTOCLOUD_SIGNING: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/beta') && secrets.PHOTOCLOUD_SIGNING || '' }}
           BUILD_NUMBER: ${{ github.run_number }}
         run: bash build.sh
         working-directory: APK
@@ -30,7 +30,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish signed Android release
-        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && hashFiles('APK/out/PhotoCloud.apk') != ''
+        if: (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/beta') && github.event_name != 'pull_request' && hashFiles('APK/out/PhotoCloud.apk') != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -40,6 +40,12 @@ jobs:
           grep -F "package: name='ru.photocloud.share' versionCode='$version'" APK/out/badging.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/cert.txt"
           grep -Fix 'Signer #1 certificate SHA-256 digest: 182d82f1edd3e21f564ea2e6327e29400f855657103d2ab202844de771cdf4a1' "$RUNNER_TEMP/cert.txt"
-          gh release create "android-v$version" "$apk" --target "$GITHUB_SHA" --latest \
-            --title "PhotoCloud Android · $version" --notes "Подписанный APK для Android. Код версии $version."
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "android-v$version"
+          if [[ "$GITHUB_REF" == refs/heads/beta ]]; then
+            gh release create "android-beta-v$version" "$apk" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "PhotoCloud Android · beta $version" --notes "Тестовая сборка. Синхронизация требует сервер beta."
+          else
+            gh release create "android-v$version" "$apk" --target "$GITHUB_SHA" --latest \
+              --title "PhotoCloud Android · $version" --notes "Подписанный APK для Android. Код версии $version."
+            test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "android-v$version"
+
+          fi

@@ -18,6 +18,7 @@ class HiddenAfterRecycleTests(unittest.TestCase):
             self.assertEqual(db.finish_deletions([item]), ["family/photo.jpg"])
             self.assertEqual(db.finish_deletions([item]), [])
             self.assertEqual(db.marks_rows(), [])
+            self.assertEqual(db.run("SELECT sha FROM sync_deleted"), [("goodhash",)])
             self.assertEqual(db.run("SELECT path FROM backup_deleted"), [("family/photo.jpg",)])
             self.assertIn("family/photo.jpg", db.hidden_load()["alice"])
             self.assertIn("family/photo.jpg", db.hidden_load()["bob"])
