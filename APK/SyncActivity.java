@@ -611,26 +611,35 @@ public final class SyncActivity extends Activity {
         mode.setContentDescription(showGrid?"Показать списком":"Показать сеткой");
         mode.invalidate();
     }
+    private boolean bulkSelectable(Photo f){return selectable(f)&&NEW.equals(f.state);}
     private void toggleAll(){
         if(busy)return;
-        boolean any=false,all=true;
-        for(Photo f:entries)if(selectable(f)){any=true;all&=f.selected;}
-        if(!any)return;
-        for(Photo f:entries)f.selected=selectable(f)&&!all;
+        boolean anyNew=false,allNew=true,anySelected=false;
+        for(Photo f:entries){
+            if(bulkSelectable(f)){anyNew=true;allNew&=f.selected;}
+            if(selectable(f)&&f.selected)anySelected=true;
+        }
+        if(!anyNew&&!anySelected)return;
+        boolean clear=!anyNew||allNew;
+        for(Photo f:entries)f.selected=!clear&&bulkSelectable(f);
         refreshViews();summary();
     }
     private void updateActions(){
-        int available=0,selected=0,toUpload=0,toRestore=0;
+        int availableNew=0,selectedNew=0,selected=0,toUpload=0,toRestore=0;
         long bytes=0;
         for(Photo f:entries){
             if(!selectable(f))continue;
-            available++;
+            if(bulkSelectable(f)){
+                availableNew++;
+                if(f.selected)selectedNew++;
+            }
             if(!f.selected)continue;
             selected++;
             if(uploadable(f)){toUpload++;bytes+=f.size;}else toRestore++;
         }
-        selectAll.setText(available>0&&available==selected?"Снять выделение":"Выбрать всё");
-        selectAll.setEnabled(!busy&&available>0);
+        boolean clear=availableNew>0?availableNew==selectedNew:selected>0;
+        selectAll.setText(clear?"Снять выделение":"Выбрать всё");
+        selectAll.setEnabled(!busy&&(availableNew>0||selected>0));
         exclude.setText(toUpload==0&&toRestore>0?"Вернуть в синхронизацию":"Исключить");
         exclude.setEnabled(!busy&&!partial&&(toUpload>0||toRestore>0));
         send.setText(pcState==PcState.READY?
