@@ -538,7 +538,8 @@ public final class SyncActivity extends Activity {
         list.setVisibility(showGrid?View.GONE:View.VISIBLE);
         grid.setVisibility(showGrid?View.VISIBLE:View.GONE);
         if(save){
-            (showGrid?grid:list).setSelection(first);
+            refreshViews();
+            (showGrid?grid:list).setSelection(Math.max(0,first));
             getPreferences(MODE_PRIVATE).edit().putBoolean("grid",showGrid).apply();
         }
         mode.setContentDescription(showGrid?"Показать списком":"Показать сеткой");
