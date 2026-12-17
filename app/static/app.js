@@ -749,6 +749,109 @@ function upProgressTracker(totalBytes) {
   };
 }
 
+// Read container metadata only. Never decode or re-encode the selected photo.
+async function upHasExif(file) {
+  const part = async (offset, length) =>
+    new DataView(await file.slice(offset, offset + length).arrayBuffer());
+  const head = await part(0, 65536);
+  const u32 = n => head.getUint32(n);
+  if (head.getUint16(0) === 0xffd8) {
+    for (let p = 2; p < head.byteLength;) {
+      if (head.getUint8(p++) !== 255) return null;
+      while (head.getUint8(p) === 255) p++;
+      const marker = head.getUint8(p++);
+      if (marker === 0xda || marker === 0xd9) return false;
+      const len = head.getUint16(p);
+      if (len < 2 || p + len > file.size) return null;
+      if (marker === 0xe1 && len >= 16 && u32(p+2) === 0x45786966 && !head.getUint16(p+6))
+        return [0x49492a00,0x4d4d002a].includes(u32(p+8)) || null;
+      p += len;
+    }
+    return null;
+  }
+  const png = u32(0) === 0x89504e47;
+  if (png || (u32(0) === 0x52494646 && u32(8) === 0x57454250)) {
+    let pos = png ? 8 : 12;
+    for (let i=0; i<128 && pos+8<=file.size; i++) {
+      const chunk = pos+8 <= head.byteLength ? new DataView(head.buffer,pos,8) : await part(pos,8);
+      const n = chunk.getUint32(png ? 0 : 4,!png);
+      const type = chunk.getUint32(png ? 4 : 0);
+      pos += 8 + n + (png ? 4 : n%2);
+      if (pos > file.size) return null;
+      if (type === (png ? 0x65584966 : 0x45584946)) return n >= 8 || null;
+      if (png && type === 0x49454e44) return false;
+    }
+    return pos === file.size ? false : null;
+  }
+  if (u32(4) === 0x66747970) {
+    // HEIF item info declares Exif metadata, even if the payload is outside the header.
+    const header = new TextDecoder('latin1').decode(head);
+    if (/infe[\s\S]{8,10}Exif/.test(header)) return true;
+    return header.includes('iinf') && header.includes('iloc') && header.includes('mdat') ? false : null;
+  }
+  if ([0x49492a00,0x4d4d002a].includes(u32(0))) {
+    const le = u32(0) === 0x49492a00;
+    const start = head.getUint32(4,le);
+    const count = head.getUint16(start,le);
+    for (let i=0; i<count; i++)
+      if (head.getUint16(start+2+12*i,le) === 0x8769) return true;
+    return false;
+  }
+  return null;
+}
+
+async function upCheckExif(files, signal) {
+  const photos = files.filter(f => /\.(jpe?g|png|webp|heic|heif|tiff?)$/i.test(f.name));
+  const names = [];
+  let missing = 0, unknown = 0;
+  for (const f of photos) {
+    if (signal.aborted) return false;
+    let found = null;
+    try { found = await upHasExif(f); } catch { /* unreadable header */ }
+    if (found === true) continue;
+    if (found === false) missing++; else unknown++;
+    if (names.length < 5) names.push(f.name + (found === null ? ' (не проверено)' : ''));
+  }
+  if (signal.aborted) return false;
+  if (!missing && !unknown) return true;
+  const dialog = $('up-duplicate-dialog').cloneNode(true);
+  const find = suffix => dialog.querySelector('#up-duplicate-' + suffix);
+  find('title').textContent = 'Проверка EXIF';
+  find('text').textContent = 'Без EXIF — ' + missing + ' из ' + photos.length + ' фото.' +
+    (unknown ? ' Не удалось проверить — ' + unknown + '.' : '') +
+    ' Дата или место съёмки могут быть недоступны.';
+  const list = find('count');
+  for (const name of names) {
+    const line = document.createElement('div');
+    line.textContent = name;
+    line.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:70vw';
+    list.append(line);
+  }
+  if (missing + unknown > names.length) list.append('…');
+  find('all-wrap').remove();
+  const yes = find('yes'), no = find('no');
+  yes.textContent = 'Всё равно загрузить';
+  no.textContent = 'Отмена';
+  dialog.removeAttribute('id');
+  dialog.querySelectorAll('[id]').forEach(el => { el.id = el.id.replace('duplicate','exif'); });
+  dialog.setAttribute('aria-labelledby','up-exif-title');
+  dialog.setAttribute('aria-describedby','up-exif-text up-exif-count');
+  $('up-modal').append(dialog);
+  dialog.hidden = false;
+  no.focus();
+  return new Promise(resolve => {
+    const close = answer => {
+      signal.removeEventListener('abort',cancel);
+      dialog.remove();
+      resolve(answer);
+    };
+    const cancel = () => close(false);
+    no.onclick = cancel;
+    yes.onclick = () => close(true);
+    signal.addEventListener('abort',cancel,{once:true});
+  });
+}
+
 async function upUpload() {
   if (!UP.files.length || UP.busy) return;
   if (!await upLoadFolders() || UP.busy || !UP.files.length) return;
@@ -776,6 +879,12 @@ async function upUpload() {
   let skips = [], errors = [], previewComplete = false, rejected = 0;
   tracker.render(0, 'подготовка партии');
   try {
+    $('up-progress-caption').textContent = 'Проверяю EXIF…';
+    if (!await upCheckExif(files,ctrl.signal) || ctrl.signal.aborted) {
+      ctrl.abort();
+      return;
+    }
+    $('up-progress-caption').textContent = 'Проверяю имена и размеры файлов на ПК…';
     const checked = await upPostJSON('/api/upload/check', {
       folder, files: files.map(f => ({ name: f.name, size: f.size }))
     }, ctrl.signal);
