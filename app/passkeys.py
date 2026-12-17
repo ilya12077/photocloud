@@ -97,9 +97,14 @@ class Passkeys:
         if row is None:
             raise PasskeyError("unknown key")
         user, pubkey, count = row
+        # Native Credential Manager signs the app certificate origin, not the WebView URL.
+        # Limit this trust to login on our production RP and the pinned release signer.
+        origins = p["origin"]
+        if p["rp_id"] == "photocloud.bestserverever.ru" and origins == "https://photocloud.bestserverever.ru":
+            origins = [origins, "android:apk-key-hash:GC2C8e3T4h9WTqLmMn4pQA-FVlcQPSqyAoRN53HN9KE"]
         try:
             v = verify_authentication_response(credential=credential, expected_challenge=p["challenge"],
-                                               expected_rp_id=p["rp_id"], expected_origin=p["origin"],
+                                               expected_rp_id=p["rp_id"], expected_origin=origins,
                                                credential_public_key=pubkey, credential_current_sign_count=count,
                                                require_user_verification=True)
         except (InvalidAuthenticationResponse, KeyError, TypeError, ValueError) as e:
