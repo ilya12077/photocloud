@@ -33,9 +33,13 @@ public final class SyncActivity extends Activity {
     private SharedPreferences prefs;
     private SQLiteDatabase db;
     private TextView status;
-    private Button folders, send;
+    private Button folders, send, selectAll, exclude, restore;
     private ListView list;
+    private GridView grid;
+    private ViewMode mode;
+    private boolean gridMode;
     private final Rows rows=new Rows();
+    private final MediaTiles mediaTiles=new MediaTiles();
     private final List<Photo> entries=new ArrayList<>();
     private final Map<String,Integer> albums=new TreeMap<>();
     private final Set<String> known=new HashSet<>(),removed=new HashSet<>(),extensions=new HashSet<>();
@@ -61,6 +65,7 @@ public final class SyncActivity extends Activity {
         if(closed)return;
         closed=true;
         list.setAdapter(null);
+        grid.setAdapter(null);
         setResult(RESULT_CANCELED);
         finish();
     }
@@ -88,8 +93,31 @@ public final class SyncActivity extends Activity {
             menu.setOnMenuItemClickListener(item->{manualScan(item.getItemId()==2);return true;});
             menu.show();return true;
         });
+        LinearLayout selectionBar=new LinearLayout(this);
+        selectionBar.setGravity(Gravity.CENTER_VERTICAL);
+        selectAll=button("Выбрать всё",v->toggleAll());
+        selectionBar.addView(selectAll);
+        selectionBar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+        mode=new ViewMode();
+        mode.setOnClickListener(v->switchMode(!gridMode,true));
+        selectionBar.addView(mode,dp(48),dp(48));
+        panel.addView(selectionBar);
+        FrameLayout content=new FrameLayout(this);
         list=new ListView(this);list.setAdapter(rows);
-        panel.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        content.addView(list,new FrameLayout.LayoutParams(-1,-1));
+        grid=new GridView(this);
+        grid.setNumColumns(GridView.AUTO_FIT);
+        grid.setColumnWidth(dp(108));
+        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        grid.setHorizontalSpacing(dp(5));grid.setVerticalSpacing(dp(5));
+        grid.setAdapter(mediaTiles);
+        content.addView(grid,new FrameLayout.LayoutParams(-1,-1));
+        panel.addView(content,new LinearLayout.LayoutParams(-1,0,1));
+        switchMode(getPreferences(MODE_PRIVATE).getBoolean("grid",false),false);
+        exclude=button("Исключить из синхронизации",v->changeExclusion(true));
+        restore=button("Вернуть в синхронизацию",v->changeExclusion(false));
+        panel.addView(exclude);panel.addView(restore);
+        restore.setVisibility(View.GONE);
         send=button("Загрузить",v->confirm());
         panel.addView(send);
         setContentView(panel);
@@ -106,6 +134,13 @@ public final class SyncActivity extends Activity {
                 db=openOrCreateDatabase("sync-"+key+".db",MODE_PRIVATE,null);
                 db.execSQL("CREATE TABLE IF NOT EXISTS files(uri TEXT PRIMARY KEY,stamp TEXT,sha TEXT,status TEXT)");
                 db.execSQL("CREATE TABLE IF NOT EXISTS history(sha TEXT PRIMARY KEY,status TEXT)");
+                db.beginTransaction();
+                try{
+                    db.execSQL("CREATE TABLE IF NOT EXISTS exclusions(sha TEXT PRIMARY KEY)");
+                    db.execSQL("INSERT OR IGNORE INTO exclusions SELECT sha FROM history WHERE status=?",new Object[]{IGNORE});
+                    db.execSQL("DELETE FROM history WHERE status=?",new Object[]{IGNORE});
+                    db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
                 post(()->{
                     ui.postDelayed(this::lock,Math.max(0,deadline-SystemClock.elapsedRealtime()+1100));
                     setBusy(false);
@@ -142,7 +177,7 @@ public final class SyncActivity extends Activity {
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
     private void setBusy(boolean b){
         busy=b;folders.setEnabled(!b);send.setEnabled(false);
-        rows.notifyDataSetChanged();
+        refreshViews();updateActions();
     }
     private void pick(){
         List<String> options=new ArrayList<>(albums.keySet());
@@ -295,7 +330,7 @@ public final class SyncActivity extends Activity {
     }
     private void startScan(boolean force){
         if(busy||closed)return;
-        setBusy(true);entries.clear();rows.notifyDataSetChanged();
+        setBusy(true);entries.clear();refreshViews();updateActions();
         status.setText("Сверяем с архивом…");
         worker.execute(()->{
             try{
@@ -456,16 +491,16 @@ public final class SyncActivity extends Activity {
                 placeholders(hashes.size())+")",hashes.toArray(new String[0]))){
             while(c.moveToNext())prior.put(c.getString(0),c.getString(1));
         }
+        Set<String> excluded=new HashSet<>();
+        try(Cursor c=db.rawQuery("SELECT sha FROM exclusions WHERE sha IN ("+
+                placeholders(hashes.size())+")",hashes.toArray(new String[0]))){
+            while(c.moveToNext())excluded.add(c.getString(0));
+        }
         boolean dirty=false;
         for(Photo f:batch){
             if(f.sha==null)continue;
             String past=prior.get(f.sha);
-            if(known.contains(f.sha))f.state=OK;
-            else if(removed.contains(f.sha))f.state=DELETED;
-            else if(IGNORE.equals(past))f.state=IGNORE;
-            else if(OK.equals(past))f.state=MISSING;
-            else if(uncertain.contains(f.size))f.state=REVIEW;
-            else f.state=NEW;
+            f.state=classify(f,past,excluded.contains(f.sha));
             f.selected=NEW.equals(f.state);
             if(!f.state.equals(f.cachedState)||(OK.equals(f.state)&&!OK.equals(past)))dirty=true;
         }
@@ -480,34 +515,131 @@ public final class SyncActivity extends Activity {
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
+    private String classify(Photo f,String past,boolean excluded){
+        if(known.contains(f.sha))return OK;
+        if(excluded)return IGNORE;
+        if(removed.contains(f.sha))return DELETED;
+        if(OK.equals(past))return MISSING;
+        if(uncertain.contains(f.size))return REVIEW;
+        return NEW;
+    }
     private void remember(String sha,String state){
         db.execSQL("INSERT OR REPLACE INTO history VALUES(?,?)",new Object[]{sha,state});
     }
     private void persist(Photo f){
         db.execSQL("INSERT OR REPLACE INTO files VALUES(?,?,?,?)",new Object[]{f.uri.toString(),f.stamp,f.sha,f.state});
     }
-    private void summary(){
-        int done=0,chosen=0,errors=0;
+    private boolean selectable(Photo f){return f.sha!=null&&!OK.equals(f.state);}
+    private boolean uploadable(Photo f){return selectable(f)&&!IGNORE.equals(f.state);}
+    private void refreshViews(){rows.notifyDataSetChanged();mediaTiles.notifyDataSetChanged();}
+    private void switchMode(boolean showGrid,boolean save){
+        int first=(gridMode?grid:list).getFirstVisiblePosition();
+        gridMode=showGrid;
+        list.setVisibility(showGrid?View.GONE:View.VISIBLE);
+        grid.setVisibility(showGrid?View.VISIBLE:View.GONE);
+        if(save){
+            (showGrid?grid:list).setSelection(first);
+            getPreferences(MODE_PRIVATE).edit().putBoolean("grid",showGrid).apply();
+        }
+        mode.setContentDescription(showGrid?"Показать списком":"Показать сеткой");
+        mode.invalidate();
+    }
+    private void toggleAll(){
+        if(busy)return;
+        boolean any=false,all=true;
+        for(Photo f:entries)if(selectable(f)){any=true;all&=f.selected;}
+        if(!any)return;
+        for(Photo f:entries)f.selected=selectable(f)&&!all;
+        refreshViews();summary();
+    }
+    private void updateActions(){
+        int available=0,selected=0,toUpload=0,toRestore=0;
         long bytes=0;
+        for(Photo f:entries){
+            if(!selectable(f))continue;
+            available++;
+            if(!f.selected)continue;
+            selected++;
+            if(uploadable(f)){toUpload++;bytes+=f.size;}else toRestore++;
+        }
+        selectAll.setText(available>0&&available==selected?"Снять выделение":"Выбрать всё");
+        selectAll.setEnabled(!busy&&available>0);
+        exclude.setEnabled(!busy&&!partial&&toUpload>0);
+        restore.setVisibility(toRestore>0?View.VISIBLE:View.GONE);
+        restore.setEnabled(!busy&&!partial&&toRestore>0);
+        send.setText(String.format(Locale.getDefault(),"Загрузить %d · %.1f МБ",toUpload,bytes/1e6));
+        send.setEnabled(!busy&&toUpload>0&&!partial);
+    }
+    private void changeExclusion(boolean ignoring){
+        if(busy||partial)return;
+        List<Photo> batch=new ArrayList<>();
+        for(Photo f:entries)if(f.selected&&selectable(f)&&(ignoring?uploadable(f):IGNORE.equals(f.state)))batch.add(f);
+        if(batch.isEmpty())return;
+        String action=ignoring?"Исключить":"Вернуть";
+        new AlertDialog.Builder(this).setTitle(action+" "+batch.size()+" файлов?")
+            .setMessage(ignoring?"Файлы останутся на телефоне, но не будут предлагаться для загрузки.":"Файлы снова будут учитываться при сверке с архивом.")
+            .setPositiveButton(action,(d,i)->applyExclusion(batch,ignoring)).setNegativeButton("Отмена",null).show();
+    }
+    private void applyExclusion(List<Photo> batch,boolean ignoring){
+        if(busy)return;
+        setBusy(true);
+        worker.execute(()->{
+            try{
+                snapshot();
+                if(partial)throw new IOException();
+                Map<Photo,String> states=new LinkedHashMap<>();
+                int changed=0;
+                db.beginTransaction();
+                try{
+                    for(Photo f:batch){
+                        check();
+                        if(known.contains(f.sha)){states.put(f,OK);remember(f.sha,OK);continue;}
+                        if(ignoring){
+                            db.execSQL("INSERT OR IGNORE INTO exclusions(sha) VALUES(?)",new Object[]{f.sha});
+                            states.put(f,IGNORE);
+                        }else{
+                            db.delete("exclusions","sha=?",new String[]{f.sha});
+                            String past=null;
+                            try(Cursor c=db.rawQuery("SELECT status FROM history WHERE sha=?",new String[]{f.sha})){
+                                if(c.moveToFirst())past=c.getString(0);
+                            }
+                            states.put(f,classify(f,past,false));
+                        }
+                        changed++;
+                    }
+                    db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+                int count=changed,skipped=batch.size()-changed;
+                post(()->{
+                    for(Map.Entry<Photo,String> e:states.entrySet()){
+                        Photo f=e.getKey();f.state=e.getValue();f.selected=false;
+                    }
+                    setBusy(false);summary();
+                    toast((ignoring?"Исключено: ":"Возвращено: ")+count+
+                        (skipped>0?" · Уже загружено: "+skipped:""));
+                });
+            }catch(Exception e){post(()->{setBusy(false);summary();toast("Не удалось изменить исключения. Проверьте связь и повторите сверку.");});}
+        });
+    }
+    private void summary(){
+        int done=0,errors=0;
         for(Photo f:entries){
             if(OK.equals(f.state))done++;
             if(ERROR.equals(f.state))errors++;
-            if(f.selected){chosen++;bytes+=f.size;}
         }
         boolean limited=Build.VERSION.SDK_INT>=33&&(!granted("READ_MEDIA_IMAGES")||!granted("READ_MEDIA_VIDEO"));
         status.setText((limited?"Доступна только часть медиатеки.\n":"")+
             (!granted("ACCESS_MEDIA_LOCATION")?"Android может скрыть GPS.\n":"")+
             (partial?"Индекс неполный. Повторите сверку позже.\n":"")+
             (entries.isEmpty()?"Выберите папки с фото и видео.":"Загружено "+done+" из "+entries.size()+
-            (errors>0?" · Ошибок "+errors:"")+"\nНажмите для выбора, удерживайте для исключения."));
-        send.setText(String.format(Locale.getDefault(),"Загрузить %d · %.1f МБ",chosen,bytes/1e6));
-        send.setEnabled(!busy && chosen>0 && !partial);
+            (errors>0?" · Ошибок "+errors:"")+"\nНажмите для выбора файлов."));
+        updateActions();
     }
     private void confirm(){
         if(busy)return;
         List<Photo> batch=new ArrayList<>();
         Set<String> targets=new LinkedHashSet<>();
-        for(Photo f:entries)if(f.selected){batch.add(f);targets.add(destination(f.folder));}
+        for(Photo f:entries)if(f.selected&&uploadable(f)){batch.add(f);targets.add(destination(f.folder));}
         if(batch.isEmpty())return;
         new AlertDialog.Builder(this).setTitle("Загрузить "+batch.size()+" файлов?")
             .setMessage("В архиве: "+String.join(", ",targets)+"\nПри совпадении имён добавим часть SHA-256."+
@@ -529,14 +661,14 @@ public final class SyncActivity extends Activity {
                         if(removed.contains(f.sha)&&!DELETED.equals(f.state))throw new IOException();
                         try{transfer(f);}
                         catch(Exception e){
-                            post(()->{f.state=ERROR; rows.notifyDataSetChanged();});
+                            post(()->{f.state=ERROR; refreshViews();});
                             throw e;
                         }
                     }
                     known.add(f.sha);
                     remember(f.sha,OK);
                     db.execSQL("UPDATE files SET status=? WHERE uri=? AND sha=?",new Object[]{OK,f.uri.toString(),f.sha});
-                    post(()->{f.state=OK;f.selected=false;rows.notifyDataSetChanged();});
+                    post(()->{f.state=OK;f.selected=false;refreshViews();});
                 }
                 post(()->{setBusy(false);summary();toast("Загрузка завершена");});
             }catch(Exception e){
@@ -625,12 +757,60 @@ public final class SyncActivity extends Activity {
             }
         }finally{connection=null;c.disconnect();}
     }
-    private class Rows extends BaseAdapter {
+    private class ViewMode extends ImageButton {
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        ViewMode(){super(SyncActivity.this);}
+        @Override protected void onDraw(Canvas c){
+            super.onDraw(c);
+            c.save();c.translate(getWidth()/2f-dp(12),getHeight()/2f-dp(12));
+            c.scale(dp(24)/24f,dp(24)/24f);
+            paint.setColor(status.getCurrentTextColor());paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.8f);paint.setStrokeCap(Paint.Cap.ROUND);
+            if(gridMode){
+                for(int y=4;y<=20;y+=8){c.drawRect(2,y-2,6,y+2,paint);c.drawLine(10,y,22,y,paint);}
+            }else{
+                for(int y=2;y<=14;y+=12)for(int x=2;x<=14;x+=12)c.drawRoundRect(x,y,x+8,y+8,1,1,paint);
+            }
+            c.restore();
+        }
+    }
+    private void bindPreview(ImageView image,Photo f,int pixels){
+        if(image.getTag()==f)return;
+        image.setTag(f);image.setImageDrawable(null);
+        previews.execute(()->{
+            if(closed)return;
+            try{
+                Bitmap bmp=getContentResolver().loadThumbnail(f.uri,new Size(pixels,pixels),null);
+                post(()->{if(image.getTag()==f)image.setImageBitmap(bmp);});
+            }catch(Exception ignored){}
+        });
+    }
+    private CheckBox mediaCheck(){
+        CheckBox box=new CheckBox(this);
+        box.setClickable(false);box.setFocusable(false);
+        box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return box;
+    }
+    private void bindSelection(View view,CheckBox box,Photo f){
+        boolean enabled=!busy&&selectable(f);
+        box.setEnabled(enabled);box.setChecked(f.selected);
+        view.setContentDescription(f.name+", "+f.state+", "+(f.selected?"Выбрано":"Не выбрано"));
+        view.setOnClickListener(v->{
+            if(!busy&&selectable(f)){
+                f.selected=!f.selected;box.setChecked(f.selected);
+                v.setContentDescription(f.name+", "+f.state+", "+(f.selected?"Выбрано":"Не выбрано"));
+                summary();
+            }
+        });
+    }
+    private abstract class MediaAdapter extends BaseAdapter {
         public int getCount(){return entries.size();}
         public Photo getItem(int i){return entries.get(i);}
         public long getItemId(int i){return i;}
+    }
+    private class Rows extends MediaAdapter {
         public View getView(int i,View view,ViewGroup parent){
-            Photo f=entries.get(i);
+            Photo f=getItem(i);
             LinearLayout row;
             if(view==null){
                 row=new LinearLayout(SyncActivity.this);
@@ -640,38 +820,56 @@ public final class SyncActivity extends Activity {
                 TextView text=new TextView(SyncActivity.this);text.setPadding(dp(8),0,0,0);
                 row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
                 row.addView(new Cloud(),dp(36),dp(36));
-                CheckBox box=new CheckBox(SyncActivity.this);box.setClickable(false);box.setFocusable(false);
-                row.addView(box);
+                row.addView(mediaCheck());
             }else row=(LinearLayout)view;
-            ImageView image=(ImageView)row.getChildAt(0);
-            if(image.getTag()!=f){
-                image.setTag(f);image.setImageDrawable(null);
-                previews.execute(()->{
-                    if(closed)return;
-                    try{
-                        Bitmap bmp=getContentResolver().loadThumbnail(f.uri,new Size(180,180),null);
-                        post(()->{if(image.getTag()==f)image.setImageBitmap(bmp);});
-                    }catch(Exception ignored){}
-                });
-            }
+            bindPreview((ImageView)row.getChildAt(0),f,dp(60));
             TextView label=(TextView)row.getChildAt(1);
             label.setText(f.name+"\n"+f.state+" · "+f.folder);
             Cloud cloud=(Cloud)row.getChildAt(2);cloud.state=f.state;cloud.invalidate();
-            CheckBox box=(CheckBox)row.getChildAt(3);
-            boolean enabled=!busy&&f.sha!=null&&!OK.equals(f.state);
-            box.setEnabled(enabled);box.setChecked(f.selected);
-            row.setOnClickListener(v->{if(!busy&&enabled){f.selected=!f.selected;box.setChecked(f.selected);summary();}});
-            row.setOnLongClickListener(v->{
-                if(!busy&&enabled){
-                    boolean ignore=!IGNORE.equals(f.state);
-                    f.state=ignore?IGNORE:NEW;f.selected=!ignore;
-                    String next=f.state;
-                    worker.execute(()->remember(f.sha,next));
-                    notifyDataSetChanged();summary();
-                }
-                return true;
-            });
+            bindSelection(row,(CheckBox)row.getChildAt(3),f);
             return row;
+        }
+    }
+    private class MediaTile extends LinearLayout {
+        final ImageView thumb;
+        final TextView label;
+        final CheckBox box;
+        MediaTile(){
+            super(SyncActivity.this);setOrientation(VERTICAL);
+            FrameLayout square=new FrameLayout(getContext()){
+                @Override protected void onMeasure(int w,int h){
+                    super.onMeasure(w,MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(w),MeasureSpec.EXACTLY));
+                }
+            };
+            thumb=new ImageView(getContext());thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumb.setBackgroundColor(0xff202328);
+            square.addView(thumb,new FrameLayout.LayoutParams(-1,-1));
+            box=mediaCheck();
+            android.graphics.drawable.GradientDrawable background=new android.graphics.drawable.GradientDrawable();
+            background.setColor(0xcc202328);background.setCornerRadius(dp(20));
+            box.setBackground(background);
+            box.setButtonTintList(new android.content.res.ColorStateList(
+                new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{android.R.attr.state_checked},new int[]{}},
+                new int[]{0xff8b9096,0xffffb74d,0xffffffff}));
+            FrameLayout.LayoutParams checkParams=new FrameLayout.LayoutParams(dp(40),dp(40),Gravity.TOP|Gravity.RIGHT);
+            checkParams.setMargins(0,dp(4),dp(4),0);
+            square.addView(box,checkParams);
+            addView(square,new LinearLayout.LayoutParams(-1,-2));
+            label=new TextView(getContext());label.setTextSize(11);label.setSingleLine(true);
+            label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);label.setGravity(Gravity.CENTER);
+            addView(label,new LinearLayout.LayoutParams(-1,-2));
+        }
+        void bind(Photo f){
+            bindPreview(thumb,f,dp(180));
+            label.setText(f.name);
+            thumb.setAlpha(OK.equals(f.state)||IGNORE.equals(f.state)?0.55f:1f);
+            bindSelection(this,box,f);
+        }
+    }
+    private class MediaTiles extends MediaAdapter {
+        public View getView(int i,View view,ViewGroup parent){
+            MediaTile tile=view==null?new MediaTile():(MediaTile)view;
+            tile.bind(getItem(i));return tile;
         }
     }
     private class Cloud extends View {
