@@ -178,7 +178,7 @@ class UploadedFilesStartupTests(unittest.TestCase):
         self.assertIsNone(app._up_active_id)
         app._up_selection_changed.assert_called_once_with()
 
-    def test_startup_upload_notification_is_once_only(self):
+    def test_startup_uploads_are_silent_and_new_uploads_ring(self):
         api = self.module["App"]
         mock_root = Mock()
         object_under_test = SimpleNamespace(
@@ -200,14 +200,16 @@ class UploadedFilesStartupTests(unittest.TestCase):
             object_under_test._marked_show.assert_called_once_with([marked])
             self.assertEqual(set(object_under_test.upload_by_id), {loaded[0]["id"]})
             self.assertEqual(object_under_test._uploads_known, {loaded[0]["id"], marked["id"]})
-            mock_root.after.assert_called_once()
-            callback = mock_root.after.call_args.args[1]
-            callback()
-            shown.assert_called_once()
-            self.assertIn("Загруженные", shown.call_args.args[1])
-            mock_root.after.reset_mock()
-            api._up_show(object_under_test, loaded, [], "")
             mock_root.after.assert_not_called()
+            shown.assert_not_called()
+            mock_root.bell.assert_not_called()
+            api._up_show(object_under_test, loaded, [], "")
+            mock_root.bell.assert_not_called()
+            new_file = dict(loaded[0], id="2" * 32, name="new.jpg")
+            api._up_show(object_under_test, loaded + [new_file], [], "")
+            mock_root.bell.assert_called_once_with()
+            mock_root.after.assert_not_called()
+            shown.assert_not_called()
 
     def test_upload_move_retries_after_lost_http_response_without_duplicate(self):
         import httpx
