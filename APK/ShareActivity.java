@@ -241,7 +241,18 @@ public final class ShareActivity extends Activity {
                 v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             }
-            return insets;
+            // The parent already inset the WebView. Forward keyboard changes,
+            // but don't expose the same bars again as CSS safe-area padding.
+            WindowInsets.Builder child = new WindowInsets.Builder(insets).setDisplayCutout(null);
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                int mask = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
+                child.setInsets(mask, android.graphics.Insets.NONE);
+                child.setInsetsIgnoringVisibility(mask, android.graphics.Insets.NONE);
+            } else {
+                child.setSystemWindowInsets(android.graphics.Insets.NONE);
+                child.setStableInsets(android.graphics.Insets.NONE);
+            }
+            return child.build();
         });
         setContentView(root);
         root.requestApplyInsets();
