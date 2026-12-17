@@ -632,7 +632,7 @@ public final class SyncActivity extends Activity {
         for(Photo f:entries)if(f.selected&&uploadable(f)){batch.add(f);targets.add(destination(f.folder));}
         if(batch.isEmpty())return;
         new AlertDialog.Builder(this).setTitle("Загрузить "+batch.size()+" файлов?")
-            .setMessage("В архиве: "+String.join(", ",targets)+"\nПри совпадении имён добавим часть SHA-256."+
+            .setMessage("В архиве: "+String.join(", ",targets)+"\nПри совпадении имён файлы будут автоматически переименованы."+
                 (granted("ACCESS_MEDIA_LOCATION")?"":"\nGPS может быть скрыт Android."))
             .setPositiveButton("Загрузить",(d,i)->upload(batch)).setNegativeButton("Отмена",null).show();
     }
