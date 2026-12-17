@@ -231,10 +231,23 @@ public final class SyncActivity extends Activity {
         private void destinationDialog(String p){
             EditText dest=new EditText(SyncActivity.this);
             dest.setSingleLine(true);dest.setHint("Корень архива");
-            dest.setText(prefs.getString("to:"+p,p.replaceAll("/+$","")));
-            new AlertDialog.Builder(SyncActivity.this).setTitle("Папка в архиве").setMessage(p+"\n\nПуть в архиве. Оставьте пустой для корня.")
-                .setView(dest).setPositiveButton("Включить",(d,i)->save(p,dest.getText().toString().trim()))
-                .setNeutralButton("Отключить",(d,i)->save(p,null)).setNegativeButton("Отмена",null).show();
+            boolean enabled=prefs.contains("to:"+p);
+            String original=prefs.getString("to:"+p,p.replaceAll("/+$",""));
+            dest.setText(original);
+            AlertDialog dialog=new AlertDialog.Builder(SyncActivity.this).setTitle("Папка в архиве")
+                .setMessage(p+"\n\nПуть в архиве. Оставьте пустой для корня.")
+                .setView(dest).setPositiveButton(enabled?"Отключить":"Включить",(d,i)->{
+                    String value=dest.getText().toString().trim();
+                    save(p,enabled&&original.equals(value)?null:value);
+                }).setNegativeButton("Отмена",null).show();
+            if(enabled)dest.addTextChangedListener(new android.text.TextWatcher(){
+                public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+                public void onTextChanged(CharSequence s,int start,int before,int count){}
+                public void afterTextChanged(android.text.Editable s){
+                    dialog.getButton(DialogInterface.BUTTON_POSITIVE).setText(
+                        original.equals(s.toString().trim())?"Отключить":"Сохранить");
+                }
+            });
         }
         private void save(String p,String dest){
             Set<String> selected=new HashSet<>(prefs.getStringSet("folders",Collections.emptySet()));
@@ -256,37 +269,7 @@ public final class SyncActivity extends Activity {
             try{
                 snapshot();
                 List<Photo> files=photos();
-                Set<String> seen=new HashSet<>();
-                List<Photo> result=new ArrayList<>();
-                byte[] buffer=new byte[131072];
-                long nextUpdate=0;
-                for(int start=0;start<files.size();start+=SCAN_BATCH){
-                    check();
-                    int end=Math.min(start+SCAN_BATCH,files.size());
-                    List<Photo> batch=files.subList(start,end);
-                    if(!force)loadCache(batch);
-                    int first=result.size();
-                    List<String> hashes=new ArrayList<>();
-                    for(int i=start;i<end;i++){
-                        check();
-                        int n=i+1;
-                        long now=SystemClock.elapsedRealtime();
-                        if(i==start||now>=nextUpdate){
-                            post(()->status.setText("Проверяем "+n+" из "+files.size()));
-                            nextUpdate=now+500;
-                        }
-                        Photo f=files.get(i);
-                        try{identify(f,buffer);}
-                        catch(Exception e){check();f.state=ERROR;f.sha=null;}
-                        if(f.sha!=null){
-                            if(!seen.add(f.sha))continue;
-                            hashes.add(f.sha);
-                        }
-                        result.add(f);
-                    }
-                    check();
-                    saveBatch(result.subList(first,result.size()),hashes);
-                }
+                List<Photo> result=scanFiles(files,force);
                 result.sort(Comparator.comparingInt(f->f.selected?0:OK.equals(f.state)?2:1));
                 post(()->{
                     entries.addAll(result);setBusy(false);summary();
@@ -352,6 +335,58 @@ public final class SyncActivity extends Activity {
         return s.toString();
     }
     private static final int SCAN_BATCH=100;
+    private List<Photo> scanFiles(List<Photo> files,boolean force)throws Exception{
+        Set<String> seen=new HashSet<>();
+        List<Photo> result=new ArrayList<>();
+        int threads=Math.max(2,Math.min(4,Runtime.getRuntime().availableProcessors()/2));
+        ExecutorService pool=Executors.newFixedThreadPool(threads);
+        ThreadLocal<byte[]> buffers=ThreadLocal.withInitial(()->new byte[131072]);
+        CompletionService<Void> jobs=new ExecutorCompletionService<>(pool);
+        long nextUpdate=0;
+        try{
+            for(int start=0;start<files.size();start+=SCAN_BATCH){
+                check();
+                int end=Math.min(start+SCAN_BATCH,files.size());
+                List<Photo> batch=files.subList(start,end);
+                if(!force)loadCache(batch);
+                int pending=0;
+                for(Photo f:batch){
+                    if(f.sha!=null&&f.size>0&&f.size<=4294967296L)continue;
+                    jobs.submit(()->{
+                        check();
+                        try{identify(f,buffers.get());}
+                        catch(Exception e){check();f.state=ERROR;f.sha=null;}
+                        return null;
+                    });
+                    pending++;
+                }
+                while(pending>0){
+                    check();
+                    long now=SystemClock.elapsedRealtime();
+                    if(now>=nextUpdate){
+                        int done=end-pending;
+                        post(()->status.setText("Проверено "+done+" из "+files.size()));
+                        nextUpdate=now+500;
+                    }
+                    Future<Void> completed=jobs.poll(500,TimeUnit.MILLISECONDS);
+                    if(completed!=null){completed.get();pending--;}
+                }
+                check();
+                // Preserve MediaStore order when several folders contain the same file.
+                int first=result.size();
+                List<String> hashes=new ArrayList<>();
+                for(Photo f:batch){
+                    if(f.sha!=null){
+                        if(!seen.add(f.sha))continue;
+                        hashes.add(f.sha);
+                    }
+                    result.add(f);
+                }
+                saveBatch(result.subList(first,result.size()),hashes);
+            }
+            return result;
+        }finally{pool.shutdownNow();}
+    }
     private static String placeholders(int size){
         return String.join(",",Collections.nCopies(size,"?"));
     }
