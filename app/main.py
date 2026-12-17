@@ -388,6 +388,20 @@ async def hidden_page():
     return Response(PAGES["/"], media_type="text/html; charset=utf-8", headers={"cache-control": "no-cache"})
 
 
+@app.get("/.well-known/assetlinks.json", include_in_schema=False)
+async def android_asset_links(request: Request):
+    if request.url.hostname != "photocloud.bestserverever.ru":
+        return []
+    return [{
+        "relation": ["delegate_permission/common.get_login_creds"],
+        "target": {
+            "namespace": "android_app",
+            "package_name": "ru.photocloud.share",
+            "sha256_cert_fingerprints": ["18:2D:82:F1:ED:D3:E2:1F:56:4E:A2:E6:32:7E:29:40:0F:85:56:57:10:3D:2A:B2:02:84:4D:E7:71:CD:F4:A1"],
+        },
+    }]
+
+
 @app.get("/", include_in_schema=False)
 async def index_page():
     return Response(PAGES["/"], media_type="text/html; charset=utf-8", headers={"cache-control": "no-cache"})

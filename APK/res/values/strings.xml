@@ -1,4 +1,5 @@
 <resources>
-    <string name="app_name">Фотоклауд</string>
+    <string name="app_name">PhotoCloud</string>
     <color name="icon_background">#E8A33D</color>
+    <string name="asset_statements" translatable="false">[{\"include\":\"https://photocloud.bestserverever.ru/.well-known/assetlinks.json\"}]</string>
 </resources>

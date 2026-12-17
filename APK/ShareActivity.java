@@ -1,6 +1,8 @@
 package ru.photocloud.share;
 
 import android.app.Activity;
+import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewFeature;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -87,6 +89,10 @@ public final class ShareActivity extends Activity {
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setJavaScriptEnabled(true);
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
+            WebSettingsCompat.setWebAuthenticationSupport(web.getSettings(),
+                    WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP);
+        }
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 return !trusted(r.getUrl().toString());

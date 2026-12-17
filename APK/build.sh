@@ -7,15 +7,19 @@ umask 077
 signing="${PHOTOCLOUD_SIGNING:-}"
 unset PHOTOCLOUD_SIGNING
 rm -f out/PhotoCloud.apk out/PhotoCloud-check.apk
-mkdir -p out/classes
-javac -encoding UTF-8 --release 8 -classpath "$jar" -d out/classes ShareActivity.java
-d8 --min-api 29 --lib "$jar" --output out out/classes/ru/photocloud/share/*.class
-aapt2 compile --dir res -o out/resources.zip
-aapt2 link --version-code "$((3 + ${BUILD_NUMBER:-0}))" --replace-version out/resources.zip -I "$jar" --manifest AndroidManifest.xml -o out/base.apk
-(cd out && zip -q -0 base.apk classes.dex)
-zipalign -f 4 out/base.apk out/aligned.apk
+mkdir -p out
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/src/main/java"
+cp ShareActivity.java "$tmp/src/main/java/"
+cp -r AndroidManifest.xml res "$tmp/src/main/"
+cp build.gradle settings.gradle "$tmp/"
+echo android.useAndroidX=true > "$tmp/gradle.properties"
+curl -fsSL --retry 3 https://services.gradle.org/distributions/gradle-8.11.1-bin.zip -o "$tmp/gradle.zip"
+echo "f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6  $tmp/gradle.zip" | sha256sum -c -
+unzip -q "$tmp/gradle.zip" -d "$tmp"
+"$tmp/gradle-8.11.1/bin/gradle" --no-daemon -p "$tmp" assembleRelease
+cp "$tmp"/build/outputs/apk/release/*-unsigned.apk out/aligned.apk
 apk=out/PhotoCloud-check.apk
 if [[ -n "$signing" ]]; then
   [[ "$signing" == *:* ]] || exit 1
@@ -34,5 +38,5 @@ apksigner verify --verbose --print-certs "$apk"
 
 aapt2 dump badging "$apk" > out/badging.txt
 grep -E '^(application:|launchable-activity:)' out/badging.txt
-grep -q "^application: .*label='Фотоклауд'.*icon='res/" out/badging.txt
-grep -q "^launchable-activity: .*label='Фотоклауд'.*icon='res/" out/badging.txt
+grep -q "^application: .*label='PhotoCloud'.*icon='res/" out/badging.txt
+grep -q "^launchable-activity: .*label='PhotoCloud'.*icon='res/" out/badging.txt
