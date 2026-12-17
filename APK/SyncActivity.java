@@ -28,6 +28,11 @@ public final class SyncActivity extends Activity {
     private volatile boolean closed;
     private volatile HttpURLConnection connection;
     private boolean busy, asking;
+    private enum PcState { CHECKING, READY, OFFLINE, UNAVAILABLE, UNCONFIGURED }
+    private PcState pcState=PcState.CHECKING;
+    private boolean foreground, authenticated, pcChecking;
+    private final Runnable pcPoll=()->pollPc();
+    private static final long PC_POLL_MS=5000;
     private String cookie;
     private volatile long deadline;
     private SharedPreferences prefs;
@@ -151,8 +156,10 @@ public final class SyncActivity extends Activity {
                 }finally{db.endTransaction();}
                 post(()->{
                     ui.postDelayed(this::lock,Math.max(0,deadline-SystemClock.elapsedRealtime()+1100));
+                    authenticated=true;
                     setBusy(false);
                     if(hasAccess())startScan(false);else permissions();
+                    schedulePcPoll(0);
                 });
             }catch(Exception e){post(()->{toast("Нужен вход администратора и сервер beta");lock();});}
         });
@@ -186,6 +193,42 @@ public final class SyncActivity extends Activity {
     private void setBusy(boolean b){
         busy=b;folders.setEnabled(!b);send.setEnabled(false);
         refreshViews();updateActions();
+        if(!b)schedulePcPoll(0);
+    }
+    private void schedulePcPoll(long delay){
+        ui.removeCallbacks(pcPoll);
+        if(foreground&&authenticated&&!closed)ui.postDelayed(pcPoll,delay);
+    }
+    // Same readiness endpoint as the web gallery. It never wakes the PC.
+    private PcState readPcState(){
+        try{
+            JSONObject data=request("upload/folders",null,-1);
+            if(!data.getBoolean("pc_online"))return PcState.OFFLINE;
+            return data.getBoolean("ready")?PcState.READY:PcState.UNCONFIGURED;
+        }catch(Exception e){return PcState.UNAVAILABLE;}
+    }
+    private String pcLabel(PcState state){
+        switch(state){
+            case OFFLINE:return "ПК выключен";
+            case UNAVAILABLE:return "ПК недоступен";
+            case UNCONFIGURED:return "Загрузка недоступна";
+            case CHECKING:return "Проверяем ПК…";
+            default:return "";
+        }
+    }
+    private void pollPc(){
+        if(closed||!foreground||!authenticated)return;
+        if(busy||pcChecking){schedulePcPoll(PC_POLL_MS);return;}
+        pcChecking=true;
+        worker.execute(()->{
+            PcState result=readPcState();
+            post(()->{
+                pcChecking=false;
+                pcState=result;
+                updateActions();
+                schedulePcPoll(PC_POLL_MS);
+            });
+        });
     }
     private void pick(){
         if(busy||closed||prefs==null||isFinishing()||isDestroyed())return;
@@ -330,6 +373,8 @@ public final class SyncActivity extends Activity {
         status.setText("Сверяем с архивом…");
         worker.execute(()->{
             try{
+                PcState ready=readPcState();
+                post(()->{pcState=ready;updateActions();});
                 snapshot();
                 List<Photo> files=photos();
                 List<Photo> result=scanFiles(files,force);
@@ -588,8 +633,9 @@ public final class SyncActivity extends Activity {
         selectAll.setEnabled(!busy&&available>0);
         exclude.setText(toUpload==0&&toRestore>0?"Вернуть в синхронизацию":"Исключить");
         exclude.setEnabled(!busy&&!partial&&(toUpload>0||toRestore>0));
-        send.setText(String.format(Locale.getDefault(),"Загрузить %d · %.1f МБ",toUpload,bytes/1e6));
-        send.setEnabled(!busy&&toUpload>0&&!partial);
+        send.setText(pcState==PcState.READY?
+            String.format(Locale.getDefault(),"Загрузить %d · %.1f МБ",toUpload,bytes/1e6):pcLabel(pcState));
+        send.setEnabled(!busy&&toUpload>0&&!partial&&pcState==PcState.READY);
     }
     private void changeSelectedExclusion(){
         if(busy||partial)return;
@@ -673,7 +719,7 @@ public final class SyncActivity extends Activity {
         updateActions();
     }
     private void confirm(){
-        if(busy)return;
+        if(busy||partial||pcState!=PcState.READY)return;
         List<Photo> batch=new ArrayList<>();
         Set<String> targets=new LinkedHashSet<>();
         for(Photo f:entries)if(f.selected&&uploadable(f)){batch.add(f);targets.add(destination(f.folder));}
@@ -734,6 +780,7 @@ public final class SyncActivity extends Activity {
         resort();setBusy(false);summary();
     }
     private void upload(List<Photo> batch){
+        if(busy||partial||pcState!=PcState.READY)return;
         setBusy(true);
         uploadBar.setProgress(0);uploadBar.setVisibility(View.VISIBLE);uploadStats.setVisibility(View.VISIBLE);
         uploadStats.setText("");status.setText("Проверяем имена и состояние файлов…");
@@ -741,6 +788,11 @@ public final class SyncActivity extends Activity {
             UploadProgress progress=new UploadProgress(batch);
             int skipped=0;
             try{
+                PcState ready=readPcState();
+                if(ready!=PcState.READY){
+                    post(()->{pcState=ready;endUpload();status.setText(pcLabel(ready)+". Загрузка не начата.");});
+                    return;
+                }
                 progress.render(0,"подготовка партии",false,true);
                 snapshot();
                 if(partial)throw new IOException();
@@ -758,7 +810,13 @@ public final class SyncActivity extends Activity {
                         progress.render(0,label,false,true);
                         try{transfer(f,progress,label);}
                         catch(Exception e){
-                            post(()->{f.state=ERROR;refreshViews();});
+                            PcState current=readPcState();
+                            post(()->{
+                                pcState=current;
+                                // A disconnected PC is not a damaged or invalid photo.
+                                if(current==PcState.READY){f.state=ERROR;refreshViews();}
+                            });
+                            if(current!=PcState.READY)throw new Problem(pcLabel(current)+". Повторите загрузку после восстановления связи.");
                             throw e;
                         }
                         progress.complete(f.size);
@@ -830,7 +888,9 @@ public final class SyncActivity extends Activity {
         connection=c;
         try{
             c.setInstanceFollowRedirects(false);c.setUseCaches(false);
-            c.setConnectTimeout(12000);c.setReadTimeout(path.endsWith("/finish")?3600000:90000);
+            boolean readiness=path.equals("upload/folders");
+            c.setConnectTimeout(readiness?5000:12000);
+            c.setReadTimeout(readiness?10000:path.endsWith("/finish")?3600000:90000);
             c.setRequestProperty("Cookie",cookie);
             c.setRequestProperty("X-Requested-With","photocloud");
             c.setRequestProperty("X-Poll","1");
@@ -1097,10 +1157,18 @@ public final class SyncActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
-        if(deadline>0 && SystemClock.elapsedRealtime()>=deadline)lock();
+        if(deadline>0 && SystemClock.elapsedRealtime()>=deadline){lock();return;}
+        foreground=true;
+        if(authenticated&&!busy){
+            pcState=PcState.CHECKING;
+            updateActions();
+        }
+        schedulePcPoll(0);
     }
     @Override protected void onStop(){
         super.onStop();
+        foreground=false;
+        ui.removeCallbacks(pcPoll);
         // Keep the existing screen and its state when the task is merely backgrounded.
     }
     @Override protected void onDestroy(){
