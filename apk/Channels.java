@@ -22,7 +22,7 @@ final class Channels {
         throw new IllegalArgumentException();
     }
     private static String label(String branch) {
-        return "master".equals(branch) ? "master · стабильная" : branch;
+        return "master".equals(branch) ? "master · стабильная" : "beta".equals(branch) ? "beta · тестовая" : branch;
     }
     private static JSONArray github(String path) throws Exception {
         HttpURLConnection c=(HttpURLConnection)new URL("https://api.github.com/repos/ilya12077/photocloud/"+path).openConnection();
@@ -48,14 +48,96 @@ final class Channels {
     private static void toast(Activity a,String msg) {
         if(!a.isDestroyed() && !a.isFinishing()) Toast.makeText(a,msg,Toast.LENGTH_LONG).show();
     }
+    private enum Label { TITLE, SECTION, VERSION }
+
+    private static void label(LinearLayout body,String text,Label kind){
+        android.content.Context context=body.getContext();
+        int pad=Math.round(16*context.getResources().getDisplayMetrics().density);
+        TextView row=new TextView(context);
+        row.setText(text);
+        row.setPadding(pad,0,pad,0);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        if(kind==Label.VERSION){
+            row.setTextSize(14);
+            row.setTextColor(context.getColor(R.color.pc_muted));
+            lp.bottomMargin=pad;
+        }else{
+            boolean title=kind==Label.TITLE;
+            row.setTextSize(title?26:16);
+            row.setTextColor(context.getColor(title?R.color.pc_ink:R.color.pc_accent));
+            row.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
+            row.setAccessibilityHeading(true);
+            lp.topMargin=title?pad/2:pad;
+            lp.bottomMargin=pad/2;
+        }
+        body.addView(row,lp);
+    }
+
+    private static void setting(LinearLayout body,String text,View.OnClickListener action){
+        android.content.Context context=body.getContext();
+        int pad=Math.round(16*context.getResources().getDisplayMetrics().density);
+        Button row=new Button(context);
+        row.setText(text);
+        row.setAllCaps(false);
+        row.setTextSize(16);
+        row.setTextColor(context.getColor(R.color.pc_ink));
+        row.setPadding(pad,pad/2,pad,pad/2);
+        row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        row.setMinHeight(pad*3);
+        row.setBackgroundTintList(null);
+        row.setBackgroundResource(R.drawable.pc_secondary);
+        row.setOnClickListener(action);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        lp.bottomMargin=pad/2;
+        body.addView(row,lp);
+    }
     static void settings(Activity a) {
-        new PhotoDialog(a,false).setTitle("Настройки приложения")
-            .setItems(new String[]{"Папки и синхронизация","Канал обновлений · "+label(selected(a)),
-                "Проверить обновления"},(dialog,i)->{
-                if(i==0) a.startActivityForResult(new Intent(a,SyncActivity.class),3);
-                if(i==1) choose(a);
-                if(i==2) check(a,true);
-            }).show();
+        Dialog screen=new Dialog(a,R.style.PhotoCloud);
+        ScrollView scroll=new ScrollView(a);
+        scroll.setOnApplyWindowInsetsListener((view,insets)->{
+            view.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),
+                insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        LinearLayout body=new LinearLayout(a);
+        body.setOrientation(LinearLayout.VERTICAL);
+        int pad=Math.round(16*a.getResources().getDisplayMetrics().density);
+        body.setPadding(pad,pad,pad,pad);
+        scroll.addView(body);
+        String version="—";
+        try { version=a.getPackageManager().getPackageInfo(a.getPackageName(),0).versionName; }
+        catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
+        label(body,"Настройки",Label.TITLE);
+        label(body,"Синхронизация",Label.SECTION);
+        setting(body,"Папки и синхронизация",v->{
+            screen.dismiss();
+            a.startActivityForResult(new Intent(a,SyncActivity.class),3);
+        });
+        setting(body,"Исключённые файлы",v->{
+            screen.dismiss();
+            a.startActivityForResult(new Intent(a,SyncActivity.class).putExtra("excluded",true),3);
+        });
+        label(body,"Обновления",Label.SECTION);
+        setting(body,"Канал · "+label(selected(a)),v->{screen.dismiss();choose(a);});
+        setting(body,"Проверить обновления",v->{screen.dismiss();check(a,true);});
+        label(body,"О приложении",Label.SECTION);
+        label(body,"Версия "+version,Label.VERSION);
+        setting(body,"Разрешения Android",v->{
+            try {a.startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse("package:"+a.getPackageName())));}
+            catch(android.content.ActivityNotFoundException e){toast(a,"Откройте настройки приложения в Android");}
+        });
+        setting(body,"Конфиденциальность",v->new PhotoDialog(a).setTitle("Доступ к файлам")
+            .setMessage("Приложение читает доступные фото и видео в выбранных папках. Для сверки оно использует хеши файлов. Загрузка начинается после подтверждения. Статусы сохраняются на телефоне после выхода из аккаунта.")
+            .setPositiveButton("Закрыть",null).show());
+        setting(body,"PhotoCloud на GitHub",v->{
+            try {a.startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://github.com/ilya12077/photocloud")));}
+            catch(android.content.ActivityNotFoundException e){toast(a,"Не удалось открыть браузер");}
+        });
+        setting(body,"Назад",v->screen.dismiss());
+        screen.setContentView(scroll);
+        screen.show();
+        screen.getWindow().setLayout(-1,-1);
     }
     private static void choose(Activity a) {
         toast(a,"Получаем ветки с GitHub…");
@@ -93,7 +175,8 @@ final class Channels {
             try {
                 long installed=a.getPackageManager().getPackageInfo(a.getPackageName(),0).getLongVersionCode();
                 String prefix=prefix(branch);
-                long newest=0;
+                long newest=0, apkSize=0;
+                String notes="";
                 for(int page=1; page<=5 && newest==0; page++){
                     JSONArray list=github("releases?per_page=50&page="+page);
                     for(int i=0;i<list.length();i++) {
@@ -105,12 +188,21 @@ final class Channels {
                         for(int j=0;j<assets.length();j++) {
                             JSONObject asset=assets.getJSONObject(j);
                             if("PhotoCloud.apk".equals(asset.optString("name")) && "uploaded".equals(asset.optString("state")))
-                                newest=Math.max(newest,Long.parseLong(tag.substring(prefix.length())));
+                                {
+                                    long candidate=Long.parseLong(tag.substring(prefix.length()));
+                                    if(candidate>newest){
+                                        newest=candidate;
+                                        apkSize=asset.optLong("size",0);
+                                        notes=r.optString("body","").trim();
+                                    }
+                                }
                         }
                     }
                     if(list.length()<50) break;
                 }
                 final long version=newest;
+                final String sizeLabel=apkSize>0?String.format(Locale.getDefault()," · %.1f МБ",apkSize/1e6):"";
+                final String changes=notes.isEmpty()?"":"\n\n"+(notes.length()>240?notes.substring(0,240)+"…":notes);
                 a.runOnUiThread(()->{
                     if(a.isDestroyed() || a.isFinishing() || !branch.equals(selected(a))) return;
                     if(version<=installed){
@@ -119,7 +211,7 @@ final class Channels {
                         return;
                     }
                     new PhotoDialog(a).stackActions().setTitle("Доступно обновление")
-                        .setMessage("PhotoCloud · сборка "+version+"\nКанал: "+label(branch)+"\n\nСкачать и установить обновление?")
+                        .setMessage("Сборка "+installed+" → "+version+sizeLabel+"\nКанал: "+label(branch)+changes+"\n\nСкачать и установить обновление?")
                         .setNegativeButton("Позже",null)
                         .setPositiveButton("Скачать",(dialog,i)->{
                             if(branch.equals(selected(a))) a.startActivity(new Intent(a,UpdateActivity.class)
@@ -154,7 +246,7 @@ final class PhotoDialog {
         LinearLayout card = new LinearLayout(host);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackgroundResource(R.drawable.pc_dialog);
-        card.setPadding(dp(12),dp(18),dp(12),dp(12));
+        card.setPadding(dp(16),dp(16),dp(16),dp(16));
         card.setMinimumWidth(Math.min(dp(520),host.getResources().getDisplayMetrics().widthPixels-dp(24)));
         LinearLayout heading = new LinearLayout(host);
         heading.setGravity(Gravity.CENTER_VERTICAL);
@@ -268,7 +360,7 @@ final class PhotoDialog {
             }
             row.setOnClickListener(v->{dialog.dismiss();l.onClick(dialog,item);});
             LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
-            params.topMargin=dp(7);
+            params.topMargin=dp(8);
             body.addView(row,params);
         }
         return this;

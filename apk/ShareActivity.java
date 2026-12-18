@@ -187,7 +187,19 @@ public final class ShareActivity extends Activity {
         web = new WebView(this);
         web.setBackgroundColor(getColor(R.color.pc_canvas));
         // Keep fixed HTML controls inside the safe area by sizing the whole WebView.
-        FrameLayout root = new FrameLayout(this);
+        // With edge-to-edge the transparent gesture bar exposes our bottom inset.
+        // Match the gallery navigation surface without recolouring the status bar.
+        FrameLayout root = new FrameLayout(this) {
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                if (getPaddingBottom() == 0) return;
+                int save = canvas.save();
+                canvas.clipRect(0, getHeight() - getPaddingBottom(), getWidth(), getHeight());
+                canvas.drawColor(getContext().getColor(R.color.pc_surface));
+                canvas.restoreToCount(save);
+            }
+        };
+        root.setWillNotDraw(false);
         root.addView(web, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -520,9 +532,10 @@ public final class ShareActivity extends Activity {
                     String files = parts[2].equals("0") ? "Подготовка · файлов: " + parts[3] : "Файл " + parts[2] + " из " + parts[3];
                     String volume = SyncActivity.byteSize(sent) + " из " + SyncActivity.byteSize(total);
                     String title = stage + " · " + percent + "%";
-                    line = files + " · " + rate;
+                    String expanded = files + " · " + rate;
+                    line = expanded.startsWith("Файл ") ? expanded.substring(5) : expanded;
                     b.setContentTitle(title).setStyle(new android.app.Notification.BigTextStyle()
-                        .bigText(line + "\nПередано " + volume + "\nОсталось " + SyncActivity.byteSize(left)
+                        .bigText(expanded + "\nПередано " + volume + "\nОсталось " + SyncActivity.byteSize(left)
                             + " · " + eta));
                 }
                 nm.notify(41, b.setContentText(line).setProgress(100, percent, false).build());

@@ -20,3 +20,7 @@ for day, count in [(20, 5), (19, 2), (18, 17), (17, 1), (16, 7), (15, 16), (14, 
         ts = datetime(2026, 11, day, 12, j).timestamp()
         os.utime(path, (ts, ts))
         number += 1
+
+# Keep the timeline unchanged while exercising navigation into a real subfolder.
+(root / 'media/Camera').mkdir(exist_ok=True)
+(root / 'media/photo-077.jpg').rename(root / 'media/Camera/photo-077.jpg')

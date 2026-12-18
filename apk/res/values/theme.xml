@@ -1,16 +1,16 @@
 <resources>
-    <color name="pc_canvas">#f6f5f2</color>
-    <color name="pc_surface">#ffffff</color>
-    <color name="pc_ink">#1b1c1e</color>
-    <color name="pc_muted">#62656b</color>
-    <color name="pc_line">#e3e1dc</color>
-    <color name="pc_accent">#c47c12</color>
-    <color name="pc_on_accent">#ffffff</color>
-    <color name="pc_selected">#fff3db</color>
-    <color name="pc_tile">#e7e5e0</color>
-    <color name="pc_success">#167548</color>
-    <color name="pc_error">#b93024</color>
-    <style name="PhotoCloud" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <color name="pc_canvas">#111214</color>
+    <color name="pc_surface">#1b1c1f</color>
+    <color name="pc_ink">#ecebe8</color>
+    <color name="pc_muted">#aaaeb5</color>
+    <color name="pc_line">#303238</color>
+    <color name="pc_accent">#e8a33d</color>
+    <color name="pc_on_accent">#111214</color>
+    <color name="pc_selected">#33291c</color>
+    <color name="pc_tile">#1f2023</color>
+    <color name="pc_success">#61dba1</color>
+    <color name="pc_error">#ff8279</color>
+    <style name="PhotoCloud" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:colorAccent">@color/pc_accent</item>
         <item name="android:colorControlActivated">@color/pc_accent</item>
         <item name="android:colorControlNormal">@color/pc_muted</item>
@@ -22,14 +22,14 @@
         <item name="android:fontFamily">sans-serif</item>
         <item name="android:forceDarkAllowed">false</item>
         <item name="android:windowBackground">@color/pc_canvas</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:statusBarColor">@color/pc_canvas</item>
-        <item name="android:navigationBarColor">@color/pc_canvas</item>
+        <item name="android:navigationBarColor">@color/pc_surface</item>
         <item name="android:alertDialogTheme">@style/PhotoDialog</item>
         <item name="android:popupBackground">@drawable/pc_card</item>
     </style>
-    <style name="PhotoDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+    <style name="PhotoDialog" parent="@android:style/Theme.Material.Dialog.Alert">
         <item name="android:colorAccent">@color/pc_accent</item>
         <item name="android:colorControlActivated">@color/pc_accent</item>
         <item name="android:colorControlNormal">@color/pc_muted</item>

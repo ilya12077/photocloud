@@ -55,7 +55,8 @@ public final class UpdateActivity extends Activity {
             : String.format(ru, "%.2f МБ", bytes / 1e6);
         String speed = rate >= 1e6 ? String.format(ru, "%.2f МБ/с", rate / 1e6)
                                   : String.format(ru, "%.0f КБ/с", rate / 1000);
-        details.setText(rate < 0 ? amount : amount + "  ·  " + speed);
+        String eta = rate > 0 && size > bytes ? " · ≈ " + SyncActivity.eta((size-bytes)/(double)rate) : "";
+        details.setText(rate < 0 ? amount : amount + "  ·  " + speed + eta);
     }
 
     private static File directory(Context context) {
@@ -120,7 +121,7 @@ public final class UpdateActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::confirmCancel);
         cancel.setTextColor(getColor(R.color.pc_accent));
-        cancel.setText("Назад — отменить");
+        cancel.setText("Отменить загрузку");
         LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(-2,-2);
         action.gravity = Gravity.END;
         action.topMargin = pad/2;
