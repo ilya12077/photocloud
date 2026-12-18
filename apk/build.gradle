@@ -6,7 +6,7 @@ android {
         minSdk 29
         targetSdk 35
         versionCode 3 + (System.getenv('BUILD_NUMBER') ?: '0').toInteger()
-        versionName '1.5.3'
+        versionName '1.5.4'
     }
 }
 dependencies {

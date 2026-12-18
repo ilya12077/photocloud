@@ -48,22 +48,45 @@ final class Channels {
     private static void toast(Activity a,String msg) {
         if(!a.isDestroyed() && !a.isFinishing()) Toast.makeText(a,msg,Toast.LENGTH_LONG).show();
     }
+    private enum Label { TITLE, SECTION, VERSION }
+
+    private static void label(LinearLayout body,String text,Label kind){
+        android.content.Context context=body.getContext();
+        int pad=Math.round(16*context.getResources().getDisplayMetrics().density);
+        TextView row=new TextView(context);
+        row.setText(text);
+        row.setPadding(pad,0,pad,0);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        if(kind==Label.VERSION){
+            row.setTextSize(14);
+            row.setTextColor(context.getColor(R.color.pc_muted));
+            lp.bottomMargin=pad;
+        }else{
+            boolean title=kind==Label.TITLE;
+            row.setTextSize(title?26:16);
+            row.setTextColor(context.getColor(title?R.color.pc_ink:R.color.pc_accent));
+            row.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
+            row.setAccessibilityHeading(true);
+            lp.topMargin=title?pad/2:pad;
+            lp.bottomMargin=pad/2;
+        }
+        body.addView(row,lp);
+    }
+
     private static void setting(LinearLayout body,String text,View.OnClickListener action){
         android.content.Context context=body.getContext();
         int pad=Math.round(16*context.getResources().getDisplayMetrics().density);
-        TextView row=action==null?new TextView(context):new Button(context);
+        Button row=new Button(context);
         row.setText(text);
         row.setAllCaps(false);
-        row.setTextSize(body.getChildCount()==0?24:16);
-        row.setTextColor(context.getColor(action==null?R.color.pc_accent:R.color.pc_ink));
+        row.setTextSize(16);
+        row.setTextColor(context.getColor(R.color.pc_ink));
         row.setPadding(pad,pad/2,pad,pad/2);
         row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
         row.setMinHeight(pad*3);
-        if(action!=null){
-            row.setBackgroundTintList(null);
-            row.setBackgroundResource(R.drawable.pc_secondary);
-            row.setOnClickListener(action);
-        }
+        row.setBackgroundTintList(null);
+        row.setBackgroundResource(R.drawable.pc_secondary);
+        row.setOnClickListener(action);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
         lp.bottomMargin=pad/2;
         body.addView(row,lp);
@@ -84,8 +107,8 @@ final class Channels {
         String version="—";
         try { version=a.getPackageManager().getPackageInfo(a.getPackageName(),0).versionName; }
         catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
-        setting(body,"Настройки",null);
-        setting(body,"Синхронизация",null);
+        label(body,"Настройки",Label.TITLE);
+        label(body,"Синхронизация",Label.SECTION);
         setting(body,"Папки и синхронизация",v->{
             screen.dismiss();
             a.startActivityForResult(new Intent(a,SyncActivity.class),3);
@@ -94,11 +117,11 @@ final class Channels {
             screen.dismiss();
             a.startActivityForResult(new Intent(a,SyncActivity.class).putExtra("excluded",true),3);
         });
-        setting(body,"Обновления",null);
+        label(body,"Обновления",Label.SECTION);
         setting(body,"Канал · "+label(selected(a)),v->{screen.dismiss();choose(a);});
         setting(body,"Проверить обновления",v->{screen.dismiss();check(a,true);});
-        setting(body,"О приложении",null);
-        setting(body,"Версия "+version,null);
+        label(body,"О приложении",Label.SECTION);
+        label(body,"Версия "+version,Label.VERSION);
         setting(body,"Разрешения Android",v->{
             try {a.startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 android.net.Uri.parse("package:"+a.getPackageName())));}
