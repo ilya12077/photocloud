@@ -402,7 +402,11 @@ tr.lvl-warning td { color: #b8860b; } tr.lvl-error td, tr.lvl-critical td { colo
 #up-cancel { border: 1px solid var(--line); padding: 8px 15px; background: var(--surface); border-radius: 8px; cursor: pointer; }
 #up-status { color: var(--dim); font-size: 13px; flex: 1; }
 .up-progress-wrap { display: grid; gap: 4px; }
-.up-progress-wrap progress { width: 100%; accent-color: var(--accent); height: 8px; }
+.up-progress-wrap progress { width: 100%; height: 8px; appearance: none; -webkit-appearance: none;
+  border: 0; border-radius: 999px; overflow: hidden; background: var(--line); accent-color: var(--accent); }
+.up-progress-wrap progress::-webkit-progress-bar { background: var(--line); border-radius: 999px; }
+.up-progress-wrap progress::-webkit-progress-value { background: var(--accent); border-radius: 999px; }
+.up-progress-wrap progress::-moz-progress-bar { background: var(--accent); border-radius: 999px; }
 .up-progress-wrap span { font-size: 12px; color: var(--dim); }
 .up-pending-head { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 12px; }
 .up-pending-head h3 { font-size: 15px; margin: 0; }
