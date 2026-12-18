@@ -118,7 +118,12 @@ public final class SyncActivity extends Activity {
         tools.addView(new View(this),dp(8),0);
         exclude=button("Исключить",v->changeSelectedExclusion());
         styleButton(exclude,R.drawable.pc_remove,false);
-        tools.addView(exclude,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        // Let the folders button determine the row height in both selection modes.
+        exclude.setMaxLines(2);
+        exclude.setIncludeFontPadding(false);
+        exclude.setPadding(dp(6),0,dp(6),0);
+        exclude.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        tools.addView(exclude,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.MATCH_PARENT,1));
         tools.setPadding(0,0,0,dp(10));
         panel.addView(tools,new LinearLayout.LayoutParams(-1,ViewGroup.LayoutParams.WRAP_CONTENT));
         status=new TextView(this);status.setText("Проверяем вход…");status.setBackgroundResource(R.drawable.pc_card);
@@ -710,18 +715,7 @@ public final class SyncActivity extends Activity {
         boolean clear=availableNew>0?availableNew==selectedNew:selected>0;
         selectAll.setText(clear?"Снять выделение":"Выбрать всё");
         selectAll.setEnabled(!busy&&(availableNew>0||selected>0));
-        boolean restoring=toUpload==0&&toRestore>0;
-        if(!Boolean.valueOf(restoring).equals(exclude.getTag())){
-            exclude.setTag(restoring);
-            // Give the full restore label the space normally used by the minus icon.
-            exclude.setCompoundDrawablesRelativeWithIntrinsicBounds(0,0,0,0);
-            if(!restoring)exclude.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.pc_remove,0,0,0);
-            exclude.setPadding(dp(6),dp(6),dp(6),dp(6));
-            exclude.setText(restoring?"Вернуть в\nсинхронизацию":"Исключить");
-            int min=restoring?Math.max(dp(46),2*exclude.getLineHeight()+dp(12)):dp(46);
-            folders.setMinHeight(min);
-            exclude.setMinHeight(min);
-        }
+        exclude.setText(toUpload==0&&toRestore>0?"Вернуть в синхронизацию":"Исключить");
         exclude.setEnabled(!busy&&!partial&&(toUpload>0||toRestore>0));
         send.setText(pcState==PcState.READY?
             String.format(Locale.getDefault(),"Загрузить %d · %.1f МБ",toUpload,bytes/1e6):pcLabel(pcState));
