@@ -109,18 +109,18 @@ public final class SyncActivity extends Activity {
         });
         TextView title=new TextView(this);
         title.setText("Синхронизация");title.setTextSize(23);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setPadding(dp(2),0,0,dp(12));panel.addView(title);
-        LinearLayout tools=new LinearLayout(this);
+        LinearLayout tools=new ContentHeightRow(this);
         tools.setBaselineAligned(false);
         tools.setGravity(Gravity.CENTER_VERTICAL);
         folders=button("Папки",v->pick());
         styleButton(folders,R.drawable.pc_folder,false);
-        tools.addView(folders,new LinearLayout.LayoutParams(0,-1,1));
-        tools.addView(new View(this),dp(8),-1);
+        tools.addView(folders,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+        tools.addView(new View(this),dp(8),0);
         exclude=button("Исключить",v->changeSelectedExclusion());
         styleButton(exclude,R.drawable.pc_remove,false);
-        tools.addView(exclude,new LinearLayout.LayoutParams(0,-1,1));
+        tools.addView(exclude,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
         tools.setPadding(0,0,0,dp(10));
-        panel.addView(tools);
+        panel.addView(tools,new LinearLayout.LayoutParams(-1,ViewGroup.LayoutParams.WRAP_CONTENT));
         status=new TextView(this);status.setText("Проверяем вход…");status.setBackgroundResource(R.drawable.pc_card);
         status.setTextColor(getColor(R.color.pc_ink));status.setLineSpacing(dp(2),1);
         status.setPadding(dp(14),dp(12),dp(14),dp(12));panel.addView(status);
@@ -313,7 +313,7 @@ public final class SyncActivity extends Activity {
         LinearLayout row=null;
         for(int i=0;i<options.size();i++){
             if(i%columns==0){
-                row=new LinearLayout(this);
+                row=new ContentHeightRow(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setBaselineAligned(false);
                 content.addView(row,new LinearLayout.LayoutParams(-1,-2));
@@ -323,13 +323,13 @@ public final class SyncActivity extends Activity {
             tile.bind(p);
             tile.setOnClickListener(v->{if(!closed)tiles.destinationDialog(p);});
             tiles.views.put(p,tile);
-            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,-1,1);
+            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
             cell.setMargins(dp(4),dp(4),dp(4),dp(4));
             row.addView(tile,cell);
         }
         int remaining=(columns-options.size()%columns)%columns;
         for(int i=0;i<remaining;i++){
-            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,-1,1);
+            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
             cell.setMargins(dp(4),dp(4),dp(4),dp(4));
             row.addView(new View(this),cell);
         }

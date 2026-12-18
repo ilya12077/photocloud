@@ -174,7 +174,7 @@ final class PhotoDialog {
         body.setPadding(0,dp(12),0,dp(4));
         scroll.addView(body,-1,-2);
         card.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1));
-        actions = new LinearLayout(host);
+        actions = new ContentHeightRow(host);
         actions.setBaselineAligned(false);
         actions.setGravity(Gravity.CENTER_VERTICAL);
         actions.setPadding(0,dp(12),0,0);
@@ -233,8 +233,8 @@ final class PhotoDialog {
         });
         if(main)positive=b;
         actions.setVisibility(View.VISIBLE);
-        if(actions.getChildCount()>0)actions.addView(new View(host),main?actions.getChildCount():0,new LinearLayout.LayoutParams(dp(8),-1));
-        actions.addView(b,main?actions.getChildCount():0,new LinearLayout.LayoutParams(0,-1,1));
+        if(actions.getChildCount()>0)actions.addView(new View(host),main?actions.getChildCount():0,new LinearLayout.LayoutParams(dp(8),0));
+        actions.addView(b,main?actions.getChildCount():0,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
     }
     PhotoDialog setPositiveButton(String label,DialogInterface.OnClickListener l){
         action(label,DialogInterface.BUTTON_POSITIVE,l);return this;
@@ -271,5 +271,29 @@ final class PhotoDialog {
         int width=Math.min(dp(520),host.getResources().getDisplayMetrics().widthPixels-dp(24));
         dialog.getWindow().setLayout(width,WindowManager.LayoutParams.WRAP_CONTENT);
         return this;
+    }
+}
+
+// Let weighted children wrap at their assigned widths first. Equalize only
+// within the resulting row, never against the height of the whole screen.
+final class ContentHeightRow extends LinearLayout {
+    ContentHeightRow(android.content.Context context) {
+        super(context);
+        setOrientation(HORIZONTAL);
+        setBaselineAligned(false);
+    }
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        super.onMeasure(widthSpec, heightSpec);
+        int height = getMeasuredHeight() - getPaddingTop() - getPaddingBottom();
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            LayoutParams params = (LayoutParams)child.getLayoutParams();
+            if (child.getVisibility() == GONE || params.weight <= 0) continue;
+            int target = Math.max(0, height - params.topMargin - params.bottomMargin);
+            if (child.getMeasuredHeight() != target) {
+                child.measure(MeasureSpec.makeMeasureSpec(child.getMeasuredWidth(), MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(target, MeasureSpec.EXACTLY));
+            }
+        }
     }
 }
