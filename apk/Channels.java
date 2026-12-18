@@ -118,7 +118,7 @@ final class Channels {
                                 label(branch)+" · установлена "+installed+", в канале "+version+". Ждём более новую сборку.");
                         return;
                     }
-                    new PhotoDialog(a).setTitle("Доступно обновление")
+                    new PhotoDialog(a).stackActions().setTitle("Доступно обновление")
                         .setMessage("PhotoCloud · сборка "+version+"\nКанал: "+label(branch)+"\n\nСкачать и установить обновление?")
                         .setNegativeButton("Позже",null)
                         .setPositiveButton("Скачать",(dialog,i)->{
@@ -222,6 +222,10 @@ final class PhotoDialog {
         b.setPadding(dp(10),dp(10),dp(10),dp(10));
         return b;
     }
+    PhotoDialog stackActions() {
+        actions.setOrientation(LinearLayout.VERTICAL);
+        return this;
+    }
     private void action(String value,int which,DialogInterface.OnClickListener listener) {
         boolean main = which==DialogInterface.BUTTON_POSITIVE;
         Button b=button(value,main);
@@ -233,6 +237,13 @@ final class PhotoDialog {
         });
         if(main)positive=b;
         actions.setVisibility(View.VISIBLE);
+        if (actions.getOrientation() == LinearLayout.VERTICAL) {
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (!main) params.topMargin = dp(8);
+            actions.addView(b, main ? 0 : actions.getChildCount(), params);
+            return;
+        }
         if(actions.getChildCount()>0)actions.addView(new View(host),main?actions.getChildCount():0,new LinearLayout.LayoutParams(dp(8),0));
         actions.addView(b,main?actions.getChildCount():0,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
     }
