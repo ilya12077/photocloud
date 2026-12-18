@@ -49,7 +49,7 @@ final class Channels {
         if(!a.isDestroyed() && !a.isFinishing()) Toast.makeText(a,msg,Toast.LENGTH_LONG).show();
     }
     static void settings(Activity a) {
-        new PhotoDialog(a).setTitle("Настройки приложения")
+        new PhotoDialog(a,false).setTitle("Настройки приложения")
             .setItems(new String[]{"Папки и синхронизация","Канал обновлений · "+label(selected(a)),
                 "Проверить обновления"},(dialog,i)->{
                 if(i==0) a.startActivityForResult(new Intent(a,SyncActivity.class),3);
@@ -141,7 +141,8 @@ final class PhotoDialog {
     private int dp(int value) { return Math.round(value*host.getResources().getDisplayMetrics().density); }
     private int color(int id) { return host.getColor(id); }
 
-    PhotoDialog(Activity activity) {
+    PhotoDialog(Activity activity) { this(activity,true); }
+    PhotoDialog(Activity activity, boolean showMark) {
         host = activity;
         dialog = new Dialog(host,R.style.PhotoDialog);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -159,12 +160,12 @@ final class PhotoDialog {
         heading.setGravity(Gravity.CENTER_VERTICAL);
         ImageView mark = new ImageView(host);
         mark.setImageResource(R.drawable.pc_logo);
-        heading.addView(mark,dp(38),dp(38));
+        if(showMark)heading.addView(mark,dp(38),dp(38));
         title = new TextView(host);
         title.setTextSize(20);
         title.setTextColor(color(R.color.pc_ink));
         title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
-        title.setPadding(dp(10),0,0,0);
+        title.setPadding(showMark?dp(10):dp(4),0,0,0);
         heading.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         card.addView(heading);
         ScrollView scroll = new ScrollView(host);
@@ -174,6 +175,7 @@ final class PhotoDialog {
         scroll.addView(body,-1,-2);
         card.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1));
         actions = new LinearLayout(host);
+        actions.setBaselineAligned(false);
         actions.setGravity(Gravity.CENTER_VERTICAL);
         actions.setPadding(0,dp(12),0,0);
         actions.setVisibility(View.GONE);
@@ -207,6 +209,7 @@ final class PhotoDialog {
     private Button button(String text,boolean primary) {
         Button b = new Button(host);
         b.setAllCaps(false);
+        b.setSingleLine(false);b.setHorizontallyScrolling(false);
         b.setText(text);
         b.setTextSize(15);
         b.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
@@ -231,7 +234,7 @@ final class PhotoDialog {
         if(main)positive=b;
         actions.setVisibility(View.VISIBLE);
         if(actions.getChildCount()>0)actions.addView(new View(host),main?actions.getChildCount():0,new LinearLayout.LayoutParams(dp(8),1));
-        actions.addView(b,main?actions.getChildCount():0,new LinearLayout.LayoutParams(0,-2,1));
+        actions.addView(b,main?actions.getChildCount():0,new LinearLayout.LayoutParams(0,-1,1));
     }
     PhotoDialog setPositiveButton(String label,DialogInterface.OnClickListener l){
         action(label,DialogInterface.BUTTON_POSITIVE,l);return this;

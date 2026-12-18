@@ -75,7 +75,8 @@ public final class SyncActivity extends Activity {
         b.setBackgroundTintList(null);
         b.setStateListAnimator(null);
         b.setBackgroundResource(primary?R.drawable.pc_primary:R.drawable.pc_secondary);
-        b.setMinHeight(dp(46));b.setMinWidth(0);
+        b.setSingleLine(false);b.setHorizontallyScrolling(false);b.setGravity(Gravity.CENTER);
+        b.setMinHeight(dp(48));b.setMinWidth(0);
         b.setPadding(dp(12),dp(8),dp(12),dp(8));
         b.setTextSize(14);b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         android.content.res.ColorStateList tint=new android.content.res.ColorStateList(
@@ -109,13 +110,15 @@ public final class SyncActivity extends Activity {
         TextView title=new TextView(this);
         title.setText("Синхронизация");title.setTextSize(23);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setPadding(dp(2),0,0,dp(12));panel.addView(title);
         LinearLayout tools=new LinearLayout(this);
+        tools.setBaselineAligned(false);
+        tools.setGravity(Gravity.CENTER_VERTICAL);
         folders=button("Папки",v->pick());
         styleButton(folders,R.drawable.pc_folder,false);
-        tools.addView(folders,new LinearLayout.LayoutParams(0,-2,1));
+        tools.addView(folders,new LinearLayout.LayoutParams(0,-1,1));
         tools.addView(new View(this),dp(8),1);
         exclude=button("Исключить",v->changeSelectedExclusion());
         styleButton(exclude,R.drawable.pc_remove,false);
-        tools.addView(exclude,new LinearLayout.LayoutParams(0,-2,1));
+        tools.addView(exclude,new LinearLayout.LayoutParams(0,-1,1));
         tools.setPadding(0,0,0,dp(10));
         panel.addView(tools);
         status=new TextView(this);status.setText("Проверяем вход…");status.setBackgroundResource(R.drawable.pc_card);
@@ -133,6 +136,7 @@ public final class SyncActivity extends Activity {
             return true;
         });
         LinearLayout selectionBar=new LinearLayout(this);
+        selectionBar.setBaselineAligned(false);
         selectionBar.setGravity(Gravity.CENTER_VERTICAL);
         selectAll=button("Выбрать всё",v->toggleAll());
         selectionBar.addView(selectAll);
@@ -1230,7 +1234,7 @@ public final class SyncActivity extends Activity {
             LinearLayout row;
             if(view==null){
                 row=new LinearLayout(SyncActivity.this);
-                row.setGravity(Gravity.CENTER_VERTICAL);row.setBackgroundResource(R.drawable.pc_card);row.setPadding(dp(8),dp(8),dp(5),dp(8));
+                row.setBaselineAligned(false);row.setGravity(Gravity.CENTER_VERTICAL);row.setBackgroundResource(R.drawable.pc_card);row.setPadding(dp(8),dp(8),dp(5),dp(8));
                 ImageView thumb=new ImageView(SyncActivity.this);
                 thumb.setBackgroundResource(R.drawable.pc_thumb);thumb.setClipToOutline(true);
                 thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);row.addView(thumb,dp(60),dp(60));

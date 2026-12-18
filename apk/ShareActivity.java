@@ -228,6 +228,7 @@ public final class ShareActivity extends Activity {
                 return !trusted(r.getUrl().toString());
             }
             @Override public void onPageFinished(WebView v,String url) {
+                if (trusted(url) && trusted(v.getUrl())) v.evaluateJavascript("(()=>{if(window.pcSaveInstalled||!window.PhotoCloudSave)return;window.pcSaveInstalled=true;document.addEventListener('click',e=>{const a=e.target.closest('a[href]');if(!a||a.origin!==location.origin)return;if(!(/^\\/(img\\/o\\/[\\w-]{8}|api\\/upload\\/[\\w-]+\\/media)$/.test(a.pathname)&&a.search==='?dl=1')&&!/^\\/api\\/download\\/zip\\/[\\w-]{32}$/.test(a.pathname))return;e.preventDefault();window.PhotoCloudSave.postMessage(a.href);},true)})()", null);
                 if (shared.isEmpty() || !trusted(url) || !trusted(v.getUrl())) return;
                 v.evaluateJavascript("(() => { if(window.pcShareWaiting)return; window.pcShareWaiting=true;"+
                     "const start=()=>{const b=document.getElementById('up-button');"+
@@ -257,6 +258,12 @@ public final class ShareActivity extends Activity {
             }
         });
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(web, "PhotoCloudSave",
+                Collections.singleton("https://photocloud.bestserverever.ru"),
+                (view,message,origin,mainFrame,reply)->{
+                    if(mainFrame && trusted(view.getUrl()) && message.getType()==0)
+                        saveOriginal(message.getData());
+                });
             WebViewCompat.addWebMessageListener(web, "PhotoCloudUpload",
                 Collections.singleton("https://photocloud.bestserverever.ru"),
                 (view, message, origin, mainFrame, reply) -> {
@@ -283,6 +290,9 @@ public final class ShareActivity extends Activity {
                         requestPasskey(message.getData(), reply);
                 });
         }
+        web.setDownloadListener((url,ua,disposition,mime,length)->{
+            if(trusted(web.getUrl()))saveOriginal(url);
+        });
         String callback = callbackUrl(getIntent());
         web.loadUrl(callback == null ? HOME : callback);
     }
@@ -341,6 +351,79 @@ public final class ShareActivity extends Activity {
                 cb.onReceiveValue(ok.toArray(new Uri[0]));
             });
         }).start();
+    }
+
+
+    private static final java.util.concurrent.ExecutorService saves =
+        java.util.concurrent.Executors.newFixedThreadPool(2);
+
+    private void saveOriginal(String url) {
+        if(!trusted(url) || url.length()>512) return;
+        String suffix=url.substring(HOME.length());
+        if(!suffix.matches("((img/o/[A-Za-z0-9_-]{8}|api/upload/[A-Za-z0-9_-]+/media)\\?dl=1|api/download/zip/[A-Za-z0-9_-]{32})")) return;
+        String cookie=CookieManager.getInstance().getCookie(url);
+        Context app=getApplicationContext();
+        if(cookie==null || cookie.isEmpty()){
+            Toast.makeText(app,"Войдите в PhotoCloud заново",Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(app,"Скачивание в Загрузки/PhotoCloud…",Toast.LENGTH_SHORT).show();
+        saves.execute(()->download(app,url,cookie));
+    }
+
+    private static void download(Context app,String url,String cookie){
+        ContentResolver resolver=app.getContentResolver();
+        Uri pending=null;
+        java.net.HttpURLConnection conn=null;
+        String notice="Не удалось скачать файл. Проверьте соединение и доступность ПК.";
+        try{
+            conn=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(120000);
+            conn.setRequestProperty("Cookie",cookie);
+            conn.setRequestProperty("Accept-Encoding","identity");
+            int status=conn.getResponseCode();
+            if(status==401 || status==403)notice="Для скачивания войдите в PhotoCloud заново";
+            String cd=conn.getHeaderField("Content-Disposition");
+            if(status!=200 || cd==null || !cd.startsWith("attachment"))throw new java.io.IOException();
+            String name=URLUtil.guessFileName(url,cd,null);
+            int start=cd.indexOf("filename*=UTF-8''");
+            if(start>=0)name=Uri.decode(cd.substring(start+"filename*=UTF-8''".length()).split(";",2)[0]);
+            name=name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_").replaceFirst("^\\.+","").trim();
+            if(name.isEmpty())throw new java.io.IOException();
+            String mime=conn.getContentType();
+            if(mime!=null)mime=mime.split(";")[0];
+            if(mime==null || !(mime.startsWith("image/") || mime.startsWith("video/") || mime.equals("application/zip")))
+                mime="application/octet-stream";
+            ContentValues values=new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME,name);
+            values.put(MediaStore.MediaColumns.MIME_TYPE,mime);
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH,android.os.Environment.DIRECTORY_DOWNLOADS+"/PhotoCloud");
+            values.put(MediaStore.MediaColumns.IS_PENDING,1);
+            pending=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);
+            if(pending==null)throw new java.io.IOException();
+            long size=conn.getContentLengthLong(),written=0;
+            try(InputStream in=conn.getInputStream();java.io.OutputStream out=resolver.openOutputStream(pending,"w")){
+                if(out==null)throw new java.io.IOException();
+                byte[] buffer=new byte[131072];
+                int n;
+                while((n=in.read(buffer))!=-1){out.write(buffer,0,n);written+=n;}
+            }
+            if(written==0 || (size>=0 && written!=size))throw new java.io.IOException();
+            values.clear();
+            values.put(MediaStore.MediaColumns.IS_PENDING,0);
+            if(resolver.update(pending,values,null,null)!=1)throw new java.io.IOException();
+            pending=null;
+            notice="Сохранено в Загрузки/PhotoCloud";
+        }catch(Exception e){
+            android.util.Log.w("PhotoCloud","Save failed: "+e.getClass().getSimpleName());
+        }finally{
+            if(conn!=null)conn.disconnect();
+            if(pending!=null)try{resolver.delete(pending,null,null);}catch(RuntimeException ignored){}
+        }
+        String result=notice;
+        new android.os.Handler(app.getMainLooper()).post(()->Toast.makeText(app,result,Toast.LENGTH_LONG).show());
     }
 
     private final UploadEvents events = new UploadEvents(this);
