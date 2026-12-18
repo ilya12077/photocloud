@@ -710,7 +710,18 @@ public final class SyncActivity extends Activity {
         boolean clear=availableNew>0?availableNew==selectedNew:selected>0;
         selectAll.setText(clear?"Снять выделение":"Выбрать всё");
         selectAll.setEnabled(!busy&&(availableNew>0||selected>0));
-        exclude.setText(toUpload==0&&toRestore>0?"Вернуть в синхронизацию":"Исключить");
+        boolean restoring=toUpload==0&&toRestore>0;
+        if(!Boolean.valueOf(restoring).equals(exclude.getTag())){
+            exclude.setTag(restoring);
+            // Give the full restore label the space normally used by the minus icon.
+            exclude.setCompoundDrawablesRelativeWithIntrinsicBounds(0,0,0,0);
+            if(!restoring)exclude.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.pc_remove,0,0,0);
+            exclude.setPadding(dp(6),dp(6),dp(6),dp(6));
+            exclude.setText(restoring?"Вернуть в\nсинхронизацию":"Исключить");
+            int min=restoring?Math.max(dp(46),2*exclude.getLineHeight()+dp(12)):dp(46);
+            folders.setMinHeight(min);
+            exclude.setMinHeight(min);
+        }
         exclude.setEnabled(!busy&&!partial&&(toUpload>0||toRestore>0));
         send.setText(pcState==PcState.READY?
             String.format(Locale.getDefault(),"Загрузить %d · %.1f МБ",toUpload,bytes/1e6):pcLabel(pcState));
