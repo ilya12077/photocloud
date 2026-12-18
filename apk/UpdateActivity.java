@@ -26,6 +26,8 @@ public final class UpdateActivity extends Activity {
     private File apk;
     private boolean installing, waitingForPermission;
     private volatile boolean cancelled;
+    private volatile HttpURLConnection activeConnection;
+    private boolean confirming, readyToInstall;
     private long version;
     private volatile long received, expected = -1;
     private long lastBytes, lastTime;
@@ -108,10 +110,21 @@ public final class UpdateActivity extends Activity {
         details.setText("Подключаемся…");
         panel.addView(details);
         TextView cancel = new TextView(this);
-        cancel.setPadding(0, pad, 0, 0);
+        cancel.setPadding(pad/2, 0, pad/2, 0);
+        cancel.setMinHeight(2*pad);
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setBackgroundResource(android.R.drawable.list_selector_background);
+        cancel.setFocusable(true);
+        cancel.setOnClickListener(v -> confirmCancel());
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::confirmCancel);
         cancel.setTextColor(getColor(R.color.pc_accent));
         cancel.setText("Назад — отменить");
-        panel.addView(cancel);
+        LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(-2,-2);
+        action.gravity = Gravity.END;
+        action.topMargin = pad/2;
+        panel.addView(cancel, action);
         page.addView(panel,new android.widget.FrameLayout.LayoutParams(-1,-2,Gravity.CENTER));
         setContentView(page);
         if (state != null && state.containsKey("install")) {
@@ -149,6 +162,26 @@ public final class UpdateActivity extends Activity {
             if (result == RESULT_OK) finish();
             else fail("Обновление не установлено");
         }
+    }
+
+    @Override public void onBackPressed() { confirmCancel(); }
+
+    private void confirmCancel() {
+        if (confirming || cancelled || installing || isFinishing() || isDestroyed()) return;
+        confirming = true;
+        new PhotoDialog(this).setTitle("Точно отменить обновление?")
+            .setMessage("Скачанный файл будет удалён. Текущая версия PhotoCloud останется на телефоне.")
+            .setPositiveButton("Отменить обновление", (d, i) -> {
+                stopDownload();
+                finish();
+            })
+            .setNegativeButton("Продолжить", (d, i) -> continueUpdate())
+            .setOnCancelListener(d -> continueUpdate()).show();
+    }
+
+    private void continueUpdate() {
+        confirming = false;
+        if (readyToInstall) install();
     }
 
     private void fail(String message) {
@@ -192,6 +225,8 @@ public final class UpdateActivity extends Activity {
                         || "objects.githubusercontent.com".equals(url.getHost()))) throw new IOException();
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             try {
+                activeConnection = conn;
+                if (cancelled) throw new IOException();
                 conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
                 conn.setConnectTimeout(12000);
@@ -227,7 +262,7 @@ public final class UpdateActivity extends Activity {
                     if (total == 0 || (size >= 0 && total != size)) throw new IOException();
                 }
                 return;
-            } finally { conn.disconnect(); }
+            } finally { activeConnection = null; conn.disconnect(); }
         }
         throw new IOException();
     }
@@ -247,6 +282,8 @@ public final class UpdateActivity extends Activity {
     private void install() {
         if (cancelled || isFinishing() || isDestroyed()) { apk.delete(); return; }
         try {
+            if (confirming) { readyToInstall = true; return; }
+            readyToInstall = false;
             Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".updates", apk);
             startActivityForResult(new Intent(Intent.ACTION_INSTALL_PACKAGE, uri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -258,10 +295,17 @@ public final class UpdateActivity extends Activity {
         }
     }
 
-    @Override protected void onDestroy() {
+    private void stopDownload() {
+        if (cancelled) return;
         cancelled = true;
+        HttpURLConnection conn = activeConnection;
+        if (conn != null) new Thread(conn::disconnect, "PhotoCloudCancel").start();
         bar.removeCallbacks(tick);
         if (!installing && apk != null) apk.delete();
+    }
+
+    @Override protected void onDestroy() {
+        stopDownload();
         super.onDestroy();
     }
 }
