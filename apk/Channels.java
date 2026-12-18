@@ -1,7 +1,10 @@
 package ru.photocloud.share;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.DialogInterface;
+import android.view.*;
+import android.widget.*;
 import android.content.Intent;
 import android.widget.Toast;
 import java.io.*;
@@ -46,7 +49,7 @@ final class Channels {
         if(!a.isDestroyed() && !a.isFinishing()) Toast.makeText(a,msg,Toast.LENGTH_LONG).show();
     }
     static void settings(Activity a) {
-        new AlertDialog.Builder(a).setTitle("Настройки приложения")
+        new PhotoDialog(a).setTitle("Настройки приложения")
             .setItems(new String[]{"Папки и синхронизация","Канал обновлений · "+label(selected(a)),
                 "Проверить обновления"},(dialog,i)->{
                 if(i==0) a.startActivityForResult(new Intent(a,SyncActivity.class),3);
@@ -68,7 +71,7 @@ final class Channels {
                 }
                 a.runOnUiThread(()->{
                     if(a.isFinishing() || a.isDestroyed()) return;
-                    new AlertDialog.Builder(a).setTitle("Канал обновлений")
+                    new PhotoDialog(a).setTitle("Канал обновлений")
                         .setSingleChoiceItems(labels.toArray(new String[0]),names.indexOf(selected(a)),(dialog,i)->{
                             String name=names.get(i);
                             dialog.dismiss();
@@ -115,15 +118,152 @@ final class Channels {
                                 label(branch)+" · установлена "+installed+", в канале "+version+". Ждём более новую сборку.");
                         return;
                     }
-                    new AlertDialog.Builder(a).setTitle("Обновление PhotoCloud")
-                        .setMessage(label(branch)+" · сборка "+version+". Скачать и установить?")
+                    new PhotoDialog(a).setTitle("Доступно обновление")
+                        .setMessage("PhotoCloud · сборка "+version+"\nКанал: "+label(branch)+"\n\nСкачать и установить обновление?")
                         .setNegativeButton("Позже",null)
-                        .setPositiveButton("Обновить",(dialog,i)->{
+                        .setPositiveButton("Скачать",(dialog,i)->{
                             if(branch.equals(selected(a))) a.startActivity(new Intent(a,UpdateActivity.class)
                                 .putExtra("branch",branch).putExtra("version",version));
                         }).show();
                 });
             } catch(Exception e){if(manual) a.runOnUiThread(()->toast(a,"Не удалось проверить обновления"));}
         },"PhotoCloudUpdates").start();
+    }
+}
+
+/** Shared in-app dialog. Platform permission and installer prompts stay system-owned. */
+final class PhotoDialog {
+    private final Activity host;
+    private final Dialog dialog;
+    private final LinearLayout body, actions;
+    private final TextView title;
+    private Button positive;
+    private int dp(int value) { return Math.round(value*host.getResources().getDisplayMetrics().density); }
+    private int color(int id) { return host.getColor(id); }
+
+    PhotoDialog(Activity activity) {
+        host = activity;
+        dialog = new Dialog(host,R.style.PhotoDialog);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setCanceledOnTouchOutside(true);
+        Window window = dialog.getWindow();
+        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+        window.setDimAmount(.58f);
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        LinearLayout card = new LinearLayout(host);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackgroundResource(R.drawable.pc_dialog);
+        card.setPadding(dp(18),dp(20),dp(18),dp(16));
+        LinearLayout heading = new LinearLayout(host);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView mark = new ImageView(host);
+        mark.setImageResource(R.mipmap.ic_launcher);
+        heading.addView(mark,dp(38),dp(38));
+        title = new TextView(host);
+        title.setTextSize(20);
+        title.setTextColor(color(R.color.pc_ink));
+        title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
+        title.setPadding(dp(10),0,0,0);
+        heading.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        card.addView(heading);
+        ScrollView scroll = new ScrollView(host);
+        body = new LinearLayout(host);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0,dp(12),0,dp(4));
+        scroll.addView(body,-1,-2);
+        card.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1));
+        actions = new LinearLayout(host);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.setPadding(0,dp(10),0,0);
+        actions.setVisibility(View.GONE);
+        card.addView(actions);
+        dialog.setContentView(card);
+    }
+    PhotoDialog setTitle(String value) {
+        title.setText(value);
+        dialog.setTitle(value);
+        return this;
+    }
+    PhotoDialog setMessage(String value) {
+        TextView message = new TextView(host);
+        message.setText(value);
+        message.setTextSize(16);
+        message.setLineSpacing(dp(3),1f);
+        message.setTextColor(color(R.color.pc_ink));
+        message.setPadding(dp(2),dp(3),dp(2),dp(6));
+        body.addView(message);
+        return this;
+    }
+    PhotoDialog setView(View view) {
+        if(view instanceof ScrollView) {
+            ScrollView old=(ScrollView)view;
+            view=old.getChildAt(0);
+            old.removeView(view);
+        }
+        body.addView(view,new LinearLayout.LayoutParams(-1,-2));
+        return this;
+    }
+    private Button button(String text,boolean primary) {
+        Button b = new Button(host);
+        b.setAllCaps(false);
+        b.setText(text);
+        b.setTextSize(15);
+        b.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
+        b.setTextColor(color(primary?R.color.pc_on_accent:R.color.pc_ink));
+        b.setBackgroundTintList(null);
+        b.setBackgroundResource(primary?R.drawable.pc_primary:R.drawable.pc_secondary);
+        b.setStateListAnimator(null);
+        b.setMinWidth(0);
+        b.setMinHeight(dp(48));
+        b.setPadding(dp(10),dp(10),dp(10),dp(10));
+        return b;
+    }
+    private void action(String value,int which,DialogInterface.OnClickListener listener) {
+        boolean main = which==DialogInterface.BUTTON_POSITIVE;
+        Button b=button(value,main);
+        b.setOnClickListener(v->{
+            dialog.dismiss();
+            if(listener!=null)listener.onClick(dialog,which);
+        });
+        if(main)positive=b;
+        actions.setVisibility(View.VISIBLE);
+        if(actions.getChildCount()>0)actions.addView(new View(host),0,new LinearLayout.LayoutParams(dp(10),1));
+        actions.addView(b,main?actions.getChildCount():0,new LinearLayout.LayoutParams(0,-2,1));
+    }
+    PhotoDialog setPositiveButton(String label,DialogInterface.OnClickListener l){
+        action(label,DialogInterface.BUTTON_POSITIVE,l);return this;
+    }
+    PhotoDialog setNegativeButton(String label,DialogInterface.OnClickListener l){
+        action(label,DialogInterface.BUTTON_NEGATIVE,l);return this;
+    }
+    PhotoDialog setItems(String[] labels,DialogInterface.OnClickListener l){
+        return setSingleChoiceItems(labels,-1,l);
+    }
+    PhotoDialog setSingleChoiceItems(String[] labels,int checked,DialogInterface.OnClickListener l){
+        for(int index=0;index<labels.length;index++){
+            final int item=index;
+            Button row=button(labels[index],false);
+            row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14),dp(13),dp(14),dp(13));
+            if(index==checked){
+                row.setText("✓  "+labels[index]);
+                row.setTextColor(color(R.color.pc_accent));
+            }
+            row.setOnClickListener(v->{dialog.dismiss();l.onClick(dialog,item);});
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
+            params.topMargin=dp(7);
+            body.addView(row,params);
+        }
+        return this;
+    }
+    PhotoDialog setOnCancelListener(DialogInterface.OnCancelListener l){dialog.setOnCancelListener(l);return this;}
+    void setOnDismissListener(DialogInterface.OnDismissListener l){dialog.setOnDismissListener(l);}
+    Button positiveButton(){return positive;}
+    PhotoDialog show(){
+        if(host.isFinishing()||host.isDestroyed())return this;
+        dialog.show();
+        int width=Math.min(dp(480),host.getResources().getDisplayMetrics().widthPixels-dp(32));
+        dialog.getWindow().setLayout(width,WindowManager.LayoutParams.WRAP_CONTENT);
+        return this;
     }
 }

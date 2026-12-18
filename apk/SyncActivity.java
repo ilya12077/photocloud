@@ -127,11 +127,10 @@ public final class SyncActivity extends Activity {
         uploadStats=new TextView(this);uploadStats.setVisibility(View.GONE);panel.addView(uploadStats);
         status.setOnLongClickListener(v->{
             if(busy||closed||asking)return false;
-            PopupMenu menu=new PopupMenu(this,status);
-            menu.getMenu().add(0,1,0,"Повторить сверку");
-            menu.getMenu().add(0,2,1,"Пересчитать хеши");
-            menu.setOnMenuItemClickListener(item->{manualScan(item.getItemId()==2);return true;});
-            menu.show();return true;
+            new PhotoDialog(this).setTitle("Сверка с архивом")
+                .setItems(new String[]{"Повторить сверку","Пересчитать хеши"},
+                    (dialog,index)->manualScan(index==1)).show();
+            return true;
         });
         LinearLayout selectionBar=new LinearLayout(this);
         selectionBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -209,7 +208,7 @@ public final class SyncActivity extends Activity {
         }
         accessExplained=true;
         boolean limited=hasAccess();
-        new AlertDialog.Builder(this)
+        new PhotoDialog(this)
             .setTitle(limited?"Частичный доступ к фото и видео":"Нет доступа к фото и видео")
             .setMessage((limited?"PhotoCloud видит только часть медиатеки. В выбранных папках могут не отображаться файлы. ":"")+
                 "Для сверки всей медиатеки откройте «Разрешения» → «Фото и видео» и выберите «Разрешить все».")
@@ -302,7 +301,7 @@ public final class SyncActivity extends Activity {
         ScrollView scroll=new ScrollView(this);
         LinearLayout content=new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(12),dp(10),dp(12),dp(10));
+        content.setPadding(0,0,0,0);
         scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
         // Normal layout measurement: no speculative GridView cell width or custom height.
         int screenWidth=getResources().getConfiguration().screenWidthDp;
@@ -330,8 +329,8 @@ public final class SyncActivity extends Activity {
             cell.setMargins(dp(4),dp(4),dp(4),dp(4));
             row.addView(new View(this),cell);
         }
-        AlertDialog picker=new AlertDialog.Builder(this).setTitle("Папки телефона")
-            .setView(scroll).setPositiveButton("Готово",null).create();
+        PhotoDialog picker=new PhotoDialog(this).setTitle("Папки телефона")
+            .setView(scroll).setPositiveButton("Готово",null);
         picker.setOnDismissListener(d->{if(tiles.changed&&!closed)startScan(false);});
         picker.show();
     }
@@ -401,12 +400,12 @@ public final class SyncActivity extends Activity {
             dest.setBackgroundResource(R.drawable.pc_card);
             dest.setPadding(dp(12),dp(12),dp(12),dp(12));
             FrameLayout field=new FrameLayout(SyncActivity.this);
-            field.setPadding(dp(20),dp(10),dp(20),dp(4));field.addView(dest,-1,-2);
+            field.setPadding(0,dp(8),0,dp(4));field.addView(dest,-1,-2);
             dest.setSingleLine(true);dest.setHint("Корень архива");
             boolean enabled=prefs.contains("to:"+p);
             String original=prefs.getString("to:"+p,p.replaceAll("/+$",""));
             dest.setText(original);
-            AlertDialog dialog=new AlertDialog.Builder(SyncActivity.this).setTitle("Папка в архиве")
+            PhotoDialog dialog=new PhotoDialog(SyncActivity.this).setTitle("Папка в архиве")
                 .setMessage(p+"\n\nПуть в архиве. Оставьте пустой для корня.")
                 .setView(field).setPositiveButton(enabled?"Отключить":"Включить",(d,i)->{
                     String value=dest.getText().toString().trim();
@@ -416,7 +415,7 @@ public final class SyncActivity extends Activity {
                 public void beforeTextChanged(CharSequence s,int start,int count,int after){}
                 public void onTextChanged(CharSequence s,int start,int before,int count){}
                 public void afterTextChanged(android.text.Editable s){
-                    dialog.getButton(DialogInterface.BUTTON_POSITIVE).setText(
+                    dialog.positiveButton().setText(
                         original.equals(s.toString().trim())?"Отключить":"Сохранить");
                 }
             });
@@ -730,7 +729,7 @@ public final class SyncActivity extends Activity {
         for(Photo f:entries)if(f.selected&&selectable(f)&&(ignoring?uploadable(f):IGNORE.equals(f.state)))batch.add(f);
         if(batch.isEmpty())return;
         String action=ignoring?"Исключить":"Вернуть";
-        new AlertDialog.Builder(this).setTitle(action+" "+batch.size()+" файлов?")
+        new PhotoDialog(this).setTitle(action+" "+batch.size()+" файлов?")
             .setMessage(ignoring?"Файлы останутся на телефоне, но не будут предлагаться для загрузки.":"Файлы снова будут учитываться при сверке с архивом.")
             .setPositiveButton(action,(d,i)->applyExclusion(batch,ignoring)).setNegativeButton("Отмена",null).show();
     }
@@ -800,7 +799,7 @@ public final class SyncActivity extends Activity {
         Set<String> targets=new LinkedHashSet<>();
         for(Photo f:entries)if(f.selected&&uploadable(f)){batch.add(f);targets.add(destination(f.folder));}
         if(batch.isEmpty())return;
-        new AlertDialog.Builder(this).setTitle("Загрузить "+batch.size()+" файлов?")
+        new PhotoDialog(this).setTitle("Загрузить "+batch.size()+" файлов?")
             .setMessage("В архиве: "+String.join(", ",targets)+"\nПри совпадении имён файлы будут автоматически переименованы."+
                 (granted("ACCESS_MEDIA_LOCATION")?"":"\nGPS может быть скрыт Android."))
             .setPositiveButton("Загрузить",(d,i)->upload(batch)).setNegativeButton("Отмена",null).show();
