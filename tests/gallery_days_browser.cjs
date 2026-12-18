@@ -29,6 +29,26 @@ const assert=require('node:assert/strict');
  await phone.addInitScript(()=>{window.PhotoCloudApp={postMessage:s=>window.syncAction=s};});
  await phone.goto(base);
  await phone.waitForFunction(()=>st.list.length===78);
+ // A single pinch can deliver many moves, including reversals, over empty grid space.
+ const pinchSteps=await phone.evaluate(()=>{
+   const initial=Z.cols;
+   Z.cols=4;relayout(false);
+   const result=[];
+   function send(type,d,target=document){
+     const touches=d?[160-d,160+d].map(clientX=>({clientX,clientY:280})):[];
+     const event=new Event(type,{bubbles:true,cancelable:true});
+     Object.defineProperty(event,'touches',{value:touches});
+     target.dispatchEvent(event);
+   }
+   for(const [selector,distances] of [['#grid',[130,125,105,75,40,15,140]],['#grid .tile',[20,45,80,120,145]]]){
+     send('touchstart',distances[0],document.querySelector(selector));
+     for(const d of distances.slice(1)){send('touchmove',d);result.push(Z.cols);}
+     send('touchend',0);
+   }
+   setCols(initial,zoomAnchor(160,280));
+   return result;
+ });
+ assert.deepEqual(pinchSteps,[4,5,5,5,5,5,4,4,4,4]);
  await phone.locator('#nav-sync').click();
  assert.equal(await phone.evaluate(()=>window.syncAction),'sync');
  await phone.locator('#nav-settings').click();

@@ -1550,8 +1550,10 @@ function layout() {
   const W = gridW(), cols = Z.cols;
   L.gap = cols >= 7 ? 1 : cols >= 5 ? 2 : 3;
   L.tileH = (W - L.gap * (cols - 1)) / cols;
-  // значки на плитках — в масштабе плитки: полный размер от 160 px, мельче — пропорционально (не меньше 55%)
-  $('grid').style.setProperty('--bs', Math.max(0.55, Math.min(1, L.tileH / 160)).toFixed(3));
+  const mobile = matchMedia('(max-width: 700px), (pointer: coarse)').matches;
+  const scale = mobile ? clamp(L.tileH / 80, 0.78, 1.25) : clamp(L.tileH / 160, 0.55, 1);
+  $('grid').style.setProperty('--bs', scale.toFixed(3));
+  $('grid').classList.toggle('compact-badges', mobile && L.tileH < 100);
   const rowH = L.tileH + L.gap;
   const rows = []; let y = 0;
   const byMonth = st.sort !== 'name';
@@ -1679,7 +1681,7 @@ function restorePlace(a) {
   draw(true); updateScrub();
 }
 
-function draw(force) {
+function draw(force, tiles) {
   if ($('main').hidden || !st.lib) return;
   if (force) gridPrefetchSoon();
   const y = window.scrollY, gt = gridTop(), vh = window.innerHeight;
@@ -1695,7 +1697,7 @@ function draw(force) {
   const keep = new Set();
   for (let k = a; k < L.rows.length && L.rows[k].top <= y1; k++) {
     keep.add(k);
-    if (!L.rendered.has(k)) { const node = buildRow(L.rows[k]); L.rendered.set(k, node); $('grid').append(node); }
+    if (!L.rendered.has(k)) { const node = buildRow(L.rows[k], tiles); L.rendered.set(k, node); $('grid').append(node); }
   }
   for (const [k, node] of L.rendered) if (!keep.has(k)) { cancelImgs(node); node.remove(); L.rendered.delete(k); }
   if (!L.fast) {
@@ -1710,7 +1712,7 @@ function draw(force) {
   pill(a);
 }
 
-function buildRow(r) {
+function buildRow(r, tiles) {
   if (r.h) {
     const h = el('div', 'mhead', monthName(r.month));
     h.append(el('span', null, r.n.toLocaleString('ru')));
@@ -1744,6 +1746,8 @@ function buildRow(r) {
   const kind = thumbKind();
   for (const slot of r.slots || Array.from({ length: r.end - r.start }, (_, offset) => r.start + offset)) {
     const i = slot, ph = st.list[i];
+    const previous = tiles?.get(i);
+    if (previous) { row.append(previous); continue; }
     const b = el('button', 'tile'); b.type = 'button'; b.dataset.i = i; b.title = ph[2];
     if (SEL.set.has(ph[0])) b.classList.add('sel');
     const img = el('img'); img.alt = ''; img.decoding = 'async'; img.draggable = false; img.dataset.src = imgUrl(kind, ph);
@@ -2337,42 +2341,63 @@ function initZoom() {
   Z.cols = clamp(Math.round(gridW() / tile), 1, maxCols());
 }
 
-function setCols(n, cx, cy) {
+// Даже между плитками и на полосе даты привязываемся к ближайшему снимку.
+function zoomAnchor(cx, cy) {
+  const box = $('grid').getBoundingClientRect();
+  const y = cy - box.top;
+  let k = firstRowAt(y);
+  if (L.rows[k]?.h) k++;
+  const r = L.rows[k] || L.rows.at(-1);
+  if (!r || r.h) return null;
+  const col = clamp(Math.floor((cx - box.left + L.gap / 2) / (L.tileH + L.gap)), 0, r.end - r.start - 1);
+  const fraction = clamp((y - r.top - (r.band || 0)) / L.tileH, 0, 1);
+  return { idx: r.start + col, fraction, screenY: box.top + r.top + (r.band || 0) + fraction * L.tileH };
+}
+
+function setCols(n, anchor) {
   n = clamp(n, 1, maxCols());
   if (n === Z.cols || !st.lib) return;
-  // фото под пальцами/курсором остаётся на месте
-  const hit = document.elementFromPoint(cx, cy);
-  const tile = hit && hit.closest && hit.closest('.tile');
-  const idx = tile ? +tile.dataset.i : null;
-  const before = tile ? tile.getBoundingClientRect().top : 0;
+  const kind = thumbKind();
   Z.cols = n;
   store('pc.tile', String(Math.round(gridW() / n)));
-  clearGrid(); layout();
-  if (idx != null) { const r = L.rows[rowOfIndex(idx)]; window.scrollTo(0, gridTop() + r.top - before); }
-  draw(true); updateScrub();
+  layout();
+  // Переносим готовые плитки в новые строки без повторного появления из темноты.
+  const tiles = new Map();
+  if (kind === thumbKind()) {
+    for (const tile of $('grid').querySelectorAll('.tile')) {
+      if (tile.querySelector('img.ok')) tiles.set(+tile.dataset.i, tile);
+    }
+  }
+  clearGrid();
+  if (anchor) {
+    const r = L.rows[rowOfIndex(anchor.idx)];
+    if (r) window.scrollTo(0, gridTop() + r.top + (r.band || 0) + anchor.fraction * L.tileH - anchor.screenY);
+  }
+  draw(true, tiles); updateScrub();
 }
 
 const gridActive = () => !$('main').hidden && $('viewer').hidden && $('up-modal').hidden && !$('albums-panel').open;
 const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
 
 document.addEventListener('touchstart', (e) => {
-  if (e.touches.length === 2 && gridActive() && !Z.pinch) Z.pinch = { d0: dist(e.touches) || 1 };
+  // После перестройки DOM браузер может отправить touchend уже снятой плитке.
+  if (e.touches.length === 1) Z.pinch = null;
+  if (e.touches.length !== 2 || !gridActive() || Z.pinch) return;
+  const [a, b] = e.touches;
+  const cx = (a.clientX + b.clientX) / 2, cy = (a.clientY + b.clientY) / 2;
+  Z.pinch = { d0: dist(e.touches), anchor: zoomAnchor(cx, cy), stepped: false };
 }, { passive: true });
 document.addEventListener('touchmove', (e) => {
-  if (!Z.pinch || e.touches.length !== 2) return;
-  if (!gridActive()) { Z.pinch = null; return; }     // открыли просмотр — щипок уже не про сетку
-  e.preventDefault();
-  const d = dist(e.touches), change = d - Z.pinch.d0;
-  // Один жест не может перепрыгнуть несколько столбцов на одном событии touchmove.
-  // На плитке и на пустом месте работает одинаковая пошаговая схема.
-  const threshold = Math.max(18, Z.pinch.d0 * 0.12);
-  if (Math.abs(change) < threshold) return;
-  const next = clamp(Z.cols + (change > 0 ? -1 : 1), 1, maxCols());
-  if (next !== Z.cols) {
-    setCols(next, (e.touches[0].clientX + e.touches[1].clientX) / 2,
-      (e.touches[0].clientY + e.touches[1].clientY) / 2);
-    Z.pinch.d0 = d;
-  }
+  const p = Z.pinch;
+  if (!p || e.touches.length !== 2) return;
+  if (!gridActive()) { Z.pinch = null; return; }
+  if (e.cancelable) e.preventDefault();
+  // Один шаг за весь щипок, включая жесты на пустом месте и на границе масштаба.
+  if (p.stepped) return;
+  const change = dist(e.touches) - p.d0;
+  if (Math.abs(change) < Math.max(18, p.d0 * 0.12)) return;
+  p.stepped = true;
+  setCols(Z.cols - Math.sign(change), p.anchor);
 }, { passive: false });
 document.addEventListener('touchend', (e) => { if (e.touches.length < 2) Z.pinch = null; });
 document.addEventListener('touchcancel', () => { Z.pinch = null; });
@@ -2383,7 +2408,7 @@ window.addEventListener('wheel', (e) => {
   e.preventDefault();
   Z.wheel += e.deltaY;
   const step = Math.abs(e.deltaY) >= 50 ? 1 : 30;
-  if (Math.abs(Z.wheel) >= step) { setCols(Z.cols + Math.sign(Z.wheel), e.clientX, e.clientY); Z.wheel = 0; }
+  if (Math.abs(Z.wheel) >= step) { setCols(Z.cols + Math.sign(Z.wheel), zoomAnchor(e.clientX, e.clientY)); Z.wheel = 0; }
 }, { passive: false });
 
 // + / − и Ctrl(⌘) + / − / 0: вместо масштаба страницы браузером меняем размер плиток
@@ -2396,7 +2421,7 @@ document.addEventListener('keydown', (e) => {
   if (k === null || (k === 0 && !(e.ctrlKey || e.metaKey))) return;
   e.preventDefault();
   if (k === 0) { store('pc.tile', null); initZoom(); relayout(true); return; }   // Ctrl+0 — размер по умолчанию
-  setCols(Z.cols - k, innerWidth / 2, innerHeight / 2);
+  setCols(Z.cols - k, zoomAnchor(innerWidth / 2, innerHeight / 2));
 });
 // На телефоне при прокрутке браузер прячет/показывает адресную строку — высота окна
 // меняется, но сетка от высоты не зависит. Перестраиваем её только при смене ширины
