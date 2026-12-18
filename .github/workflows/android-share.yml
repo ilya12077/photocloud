@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 concurrency:
   group: photocloud-apk-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 permissions:
   contents: write
 jobs:
