@@ -155,8 +155,7 @@ public final class SyncActivity extends Activity {
         list=new ListView(this);list.setAdapter(rows);list.setDivider(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));list.setDividerHeight(dp(7));
         content.addView(list,new FrameLayout.LayoutParams(-1,-1));
         grid=new GridView(this);
-        grid.setNumColumns(GridView.AUTO_FIT);
-        grid.setColumnWidth(dp(108));
+        grid.setNumColumns(3);
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setHorizontalSpacing(dp(8));grid.setVerticalSpacing(dp(9));
         grid.setAdapter(mediaTiles);
