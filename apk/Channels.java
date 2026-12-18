@@ -153,11 +153,12 @@ final class PhotoDialog {
         LinearLayout card = new LinearLayout(host);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackgroundResource(R.drawable.pc_dialog);
-        card.setPadding(dp(18),dp(20),dp(18),dp(16));
+        card.setPadding(dp(12),dp(18),dp(12),dp(12));
+        card.setMinimumWidth(Math.min(dp(520),host.getResources().getDisplayMetrics().widthPixels-dp(24)));
         LinearLayout heading = new LinearLayout(host);
         heading.setGravity(Gravity.CENTER_VERTICAL);
         ImageView mark = new ImageView(host);
-        mark.setImageResource(R.mipmap.ic_launcher);
+        mark.setImageResource(R.drawable.pc_logo);
         heading.addView(mark,dp(38),dp(38));
         title = new TextView(host);
         title.setTextSize(20);
@@ -174,9 +175,9 @@ final class PhotoDialog {
         card.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1));
         actions = new LinearLayout(host);
         actions.setGravity(Gravity.CENTER_VERTICAL);
-        actions.setPadding(0,dp(10),0,0);
+        actions.setPadding(0,dp(12),0,0);
         actions.setVisibility(View.GONE);
-        card.addView(actions);
+        card.addView(actions,new LinearLayout.LayoutParams(-1,-2));
         dialog.setContentView(card);
     }
     PhotoDialog setTitle(String value) {
@@ -221,13 +222,15 @@ final class PhotoDialog {
     private void action(String value,int which,DialogInterface.OnClickListener listener) {
         boolean main = which==DialogInterface.BUTTON_POSITIVE;
         Button b=button(value,main);
+        b.setGravity(Gravity.CENTER);
+        b.setMinHeight(dp(52));
         b.setOnClickListener(v->{
             dialog.dismiss();
             if(listener!=null)listener.onClick(dialog,which);
         });
         if(main)positive=b;
         actions.setVisibility(View.VISIBLE);
-        if(actions.getChildCount()>0)actions.addView(new View(host),0,new LinearLayout.LayoutParams(dp(10),1));
+        if(actions.getChildCount()>0)actions.addView(new View(host),0,new LinearLayout.LayoutParams(dp(8),1));
         actions.addView(b,main?actions.getChildCount():0,new LinearLayout.LayoutParams(0,-2,1));
     }
     PhotoDialog setPositiveButton(String label,DialogInterface.OnClickListener l){
@@ -262,7 +265,7 @@ final class PhotoDialog {
     PhotoDialog show(){
         if(host.isFinishing()||host.isDestroyed())return this;
         dialog.show();
-        int width=Math.min(dp(480),host.getResources().getDisplayMetrics().widthPixels-dp(32));
+        int width=Math.min(dp(520),host.getResources().getDisplayMetrics().widthPixels-dp(24));
         dialog.getWindow().setLayout(width,WindowManager.LayoutParams.WRAP_CONTENT);
         return this;
     }

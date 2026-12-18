@@ -88,7 +88,7 @@ public final class UpdateActivity extends Activity {
         panel.setBackgroundResource(R.drawable.pc_dialog);
         panel.setPadding(pad, pad, pad, pad);
         android.widget.ImageView logo = new android.widget.ImageView(this);
-        logo.setImageResource(R.mipmap.ic_launcher);
+        logo.setImageResource(R.drawable.pc_logo);
         panel.addView(logo, pad * 3, pad * 3);
         status = new TextView(this);
         status.setTextSize(20);
@@ -97,12 +97,9 @@ public final class UpdateActivity extends Activity {
         status.setGravity(Gravity.CENTER);
         status.setText("Обновление PhotoCloud");
         panel.addView(status);
-        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar = new PhotoProgress(this);
         bar.setMax(1000);
         bar.setIndeterminate(true);
-        android.content.res.ColorStateList gold = android.content.res.ColorStateList.valueOf(getColor(R.color.pc_accent));
-        bar.setProgressTintList(gold);
-        bar.setIndeterminateTintList(gold);
         panel.addView(bar, LinearLayout.LayoutParams.MATCH_PARENT, pad * 2);
         details = new TextView(this);
         details.setGravity(Gravity.CENTER);
@@ -266,5 +263,46 @@ public final class UpdateActivity extends Activity {
         bar.removeCallbacks(tick);
         if (!installing && apk != null) apk.delete();
         super.onDestroy();
+    }
+}
+
+// The same capsule-shaped track is used for connecting, downloading and uploading.
+final class PhotoProgress extends android.widget.ProgressBar {
+    private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+    private final float density;
+    private final int track, fill;
+    PhotoProgress(Context context) {
+        super(context, null, android.R.attr.progressBarStyleHorizontal);
+        density = getResources().getDisplayMetrics().density;
+        track = context.getColor(R.color.pc_line);
+        fill = context.getColor(R.color.pc_accent);
+        setMinimumHeight(Math.round(20*density));
+        setPadding(0,0,0,0);
+        setIndeterminateDrawable(new android.graphics.drawable.ColorDrawable(0));
+        setProgressDrawable(new android.graphics.drawable.ColorDrawable(0));
+        setIndeterminate(false);
+    }
+    @Override public synchronized void setProgress(int value) {
+        super.setProgress(value);
+        invalidate();
+    }
+    @Override protected synchronized void onDraw(android.graphics.Canvas canvas) {
+        float width=getWidth(), mid=getHeight()/2f, radius=Math.min(mid,4*density);
+        if(width<=0 || radius<=0)return;
+        paint.setColor(track);
+        canvas.drawRoundRect(0,mid-radius,width,mid+radius,radius,radius,paint);
+        float start=0, end;
+        if(isIndeterminate()){
+            float segment=width*.32f;
+            double phase=(SystemClock.uptimeMillis()%1600L)*Math.PI/800;
+            start=(width-segment)*.5f*(1-(float)Math.cos(phase));
+            end=start+segment;
+            if(isShown() && android.animation.ValueAnimator.areAnimatorsEnabled())postInvalidateOnAnimation();
+        }else{
+            if(getProgress()<=0)return;
+            end=Math.min(width,Math.max(2*radius,width*getProgress()/Math.max(1,getMax())));
+        }
+        paint.setColor(fill);
+        canvas.drawRoundRect(start,mid-radius,end,mid+radius,radius,radius,paint);
     }
 }

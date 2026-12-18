@@ -121,9 +121,9 @@ public final class SyncActivity extends Activity {
         status=new TextView(this);status.setText("Проверяем вход…");status.setBackgroundResource(R.drawable.pc_card);
         status.setTextColor(getColor(R.color.pc_ink));status.setLineSpacing(dp(2),1);
         status.setPadding(dp(14),dp(12),dp(14),dp(12));panel.addView(status);
-        uploadBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        uploadBar=new PhotoProgress(this);
         uploadBar.setMax(1000);uploadBar.setVisibility(View.GONE);
-        panel.addView(uploadBar,new LinearLayout.LayoutParams(-1,-2));
+        panel.addView(uploadBar,new LinearLayout.LayoutParams(-1,dp(24)));
         uploadStats=new TextView(this);uploadStats.setVisibility(View.GONE);panel.addView(uploadStats);
         status.setOnLongClickListener(v->{
             if(busy||closed||asking)return false;
