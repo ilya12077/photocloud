@@ -5,6 +5,9 @@ on:
   pull_request:
     paths: ['apk/**', '.github/workflows/android-share.yml']
   workflow_dispatch:
+concurrency:
+  group: photocloud-apk-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: write
 jobs:
@@ -44,6 +47,11 @@ jobs:
             gh release create "android-beta-v$version" "$apk" --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "PhotoCloud Android · beta $version" --notes "Тестовая сборка. Синхронизация требует сервер beta."
           else
+            newest=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.draft == false and .prerelease == false) | .tag_name | select(test("^android-v[0-9]+$")) | ltrimstr("android-v") | tonumber] | max // 0')
+            if (( newest > version )); then
+              echo "A newer Android release already exists. Skipping publication."
+              exit 0
+            fi
             gh release create "android-v$version" "$apk" --target "$GITHUB_SHA" --latest \
               --title "PhotoCloud Android · $version" --notes "Подписанный APK для Android. Код версии $version."
             test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "android-v$version"
