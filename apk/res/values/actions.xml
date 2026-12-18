@@ -1,0 +1,8 @@
+<resources>
+    <style name="PhotoAction" parent="@android:style/Widget.Material.Button.Borderless">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">@color/pc_accent</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:background">@drawable/pc_secondary</item>
+    </style>
+</resources>

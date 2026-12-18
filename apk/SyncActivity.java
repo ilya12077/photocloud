@@ -68,7 +68,25 @@ public final class SyncActivity extends Activity {
     private Button button(String text,View.OnClickListener action){
         Button b=new Button(this);
         b.setAllCaps(false); b.setText(text); b.setOnClickListener(action);
+        styleButton(b,0,false);
         return b;
+    }
+    private void styleButton(Button b,int icon,boolean primary){
+        b.setBackgroundTintList(null);
+        b.setStateListAnimator(null);
+        b.setBackgroundResource(primary?R.drawable.pc_primary:R.drawable.pc_secondary);
+        b.setMinHeight(dp(46));b.setMinWidth(0);
+        b.setPadding(dp(12),dp(8),dp(12),dp(8));
+        b.setTextSize(14);b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        android.content.res.ColorStateList tint=new android.content.res.ColorStateList(
+            new int[][]{{-android.R.attr.state_enabled},{}},
+            new int[]{getColor(R.color.pc_muted),getColor(primary?R.color.pc_on_accent:R.color.pc_ink)});
+        b.setTextColor(tint);
+        if(icon!=0){
+            b.setCompoundDrawablesRelativeWithIntrinsicBounds(icon,0,0,0);
+            b.setCompoundDrawablePadding(dp(7));
+            b.setCompoundDrawableTintList(tint);
+        }
     }
     private void post(Runnable action){ui.post(()->{if(!closed) action.run();});}
     private void lock(){
@@ -89,14 +107,20 @@ public final class SyncActivity extends Activity {
             return i;
         });
         TextView title=new TextView(this);
-        title.setText("Синхронизация");title.setTextSize(23);panel.addView(title);
+        title.setText("Синхронизация");title.setTextSize(23);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setPadding(dp(2),0,0,dp(12));panel.addView(title);
         LinearLayout tools=new LinearLayout(this);
         folders=button("Папки",v->pick());
-        tools.addView(folders);
+        styleButton(folders,R.drawable.pc_folder,false);
+        tools.addView(folders,new LinearLayout.LayoutParams(0,-2,1));
+        tools.addView(new View(this),dp(8),1);
         exclude=button("Исключить",v->changeSelectedExclusion());
-        tools.addView(exclude);
+        styleButton(exclude,R.drawable.pc_remove,false);
+        tools.addView(exclude,new LinearLayout.LayoutParams(0,-2,1));
+        tools.setPadding(0,0,0,dp(10));
         panel.addView(tools);
-        status=new TextView(this);status.setText("Проверяем вход…");panel.addView(status);
+        status=new TextView(this);status.setText("Проверяем вход…");status.setBackgroundResource(R.drawable.pc_card);
+        status.setTextColor(getColor(R.color.pc_ink));status.setLineSpacing(dp(2),1);
+        status.setPadding(dp(14),dp(12),dp(14),dp(12));panel.addView(status);
         uploadBar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         uploadBar.setMax(1000);uploadBar.setVisibility(View.GONE);
         panel.addView(uploadBar,new LinearLayout.LayoutParams(-1,-2));
@@ -117,21 +141,24 @@ public final class SyncActivity extends Activity {
         mode=new ViewMode();
         mode.setOnClickListener(v->switchMode(!gridMode,true));
         selectionBar.addView(mode,dp(48),dp(48));
+        selectionBar.setPadding(0,dp(8),0,dp(8));
         panel.addView(selectionBar);
         SelectionSurface content=new SelectionSurface();selectionSurface=content;
-        list=new ListView(this);list.setAdapter(rows);
+        list=new ListView(this);list.setAdapter(rows);list.setDivider(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));list.setDividerHeight(dp(7));
         content.addView(list,new FrameLayout.LayoutParams(-1,-1));
         grid=new GridView(this);
         grid.setNumColumns(GridView.AUTO_FIT);
         grid.setColumnWidth(dp(108));
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-        grid.setHorizontalSpacing(dp(5));grid.setVerticalSpacing(dp(5));
+        grid.setHorizontalSpacing(dp(8));grid.setVerticalSpacing(dp(9));
         grid.setAdapter(mediaTiles);
         content.addView(grid,new FrameLayout.LayoutParams(-1,-1));
         panel.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         switchMode(getPreferences(MODE_PRIVATE).getBoolean("grid",false),false);
         send=button("Загрузить",v->confirm());
-        panel.addView(send);
+        styleButton(send,R.drawable.pc_upload,true);
+        LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(-1,-2);
+        sendParams.topMargin=dp(10);panel.addView(send,sendParams);
         setContentView(panel);
         cookie=android.webkit.CookieManager.getInstance().getCookie(ShareActivity.HOME);
         if(cookie==null){lock();return;}
@@ -332,7 +359,7 @@ public final class SyncActivity extends Activity {
             addView(path,new LinearLayout.LayoutParams(-1,-2));
             fullPath=new TextView(getContext());
             fullPath.setTextSize(12);
-            fullPath.setTextColor(0xFFBBC1C8);
+            fullPath.setTextColor(getColor(R.color.pc_muted));
             addView(fullPath,new LinearLayout.LayoutParams(-1,-2));
             target=line(13,1);
             addView(target);
@@ -346,17 +373,17 @@ public final class SyncActivity extends Activity {
         }
         void bind(String p){
             boolean on=prefs.contains("to:"+p);
-            int accent=on?0xFFFFB74D:0xFFBBC1C8;
+            int accent=on?getColor(R.color.pc_accent):getColor(R.color.pc_muted);
             android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
             bg.setCornerRadius(dp(14));
-            bg.setColor(on?0xFF332A1E:0xFF202328);
-            bg.setStroke(dp(on?2:1),on?accent:0xFF40454C);
+            bg.setColor(getColor(on?R.color.pc_selected:R.color.pc_surface));
+            bg.setStroke(dp(on?2:1),on?accent:getColor(R.color.pc_line));
             setBackground(bg);
             check.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));
             check.setChecked(on);
             count.setTextColor(accent);
             count.setText(albums.containsKey(p) ? (fullMedia()?"Файлов: ":"Видно: ")+albums.get(p) : (fullMedia()?"Не найдено":"Нет видимых"));
-            path.setTextColor(Color.WHITE);
+            path.setTextColor(getColor(R.color.pc_ink));
             String full=p.replaceAll("/+$","");
             int cut=full.lastIndexOf('/')+1;
             path.setText(cut==0?p:full.substring(cut));
@@ -371,13 +398,17 @@ public final class SyncActivity extends Activity {
         boolean changed;
         private void destinationDialog(String p){
             EditText dest=new EditText(SyncActivity.this);
+            dest.setBackgroundResource(R.drawable.pc_card);
+            dest.setPadding(dp(12),dp(12),dp(12),dp(12));
+            FrameLayout field=new FrameLayout(SyncActivity.this);
+            field.setPadding(dp(20),dp(10),dp(20),dp(4));field.addView(dest,-1,-2);
             dest.setSingleLine(true);dest.setHint("Корень архива");
             boolean enabled=prefs.contains("to:"+p);
             String original=prefs.getString("to:"+p,p.replaceAll("/+$",""));
             dest.setText(original);
             AlertDialog dialog=new AlertDialog.Builder(SyncActivity.this).setTitle("Папка в архиве")
                 .setMessage(p+"\n\nПуть в архиве. Оставьте пустой для корня.")
-                .setView(dest).setPositiveButton(enabled?"Отключить":"Включить",(d,i)->{
+                .setView(field).setPositiveButton(enabled?"Отключить":"Включить",(d,i)->{
                     String value=dest.getText().toString().trim();
                     save(p,enabled&&original.equals(value)?null:value);
                 }).setNegativeButton("Отмена",null).show();
@@ -1037,12 +1068,12 @@ public final class SyncActivity extends Activity {
     }
     private class ViewMode extends ImageButton {
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-        ViewMode(){super(SyncActivity.this);}
+        ViewMode(){super(SyncActivity.this);setBackgroundResource(R.drawable.pc_secondary);setBackgroundTintList(null);}
         @Override protected void onDraw(Canvas c){
             super.onDraw(c);
             c.save();c.translate(getWidth()/2f-dp(12),getHeight()/2f-dp(12));
             c.scale(dp(24)/24f,dp(24)/24f);
-            paint.setColor(status.getCurrentTextColor());paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(getColor(R.color.pc_accent));paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(1.8f);paint.setStrokeCap(Paint.Cap.ROUND);
             if(gridMode){
                 for(int y=4;y<=20;y+=8){c.drawRect(2,y-2,6,y+2,paint);c.drawLine(10,y,22,y,paint);}
@@ -1200,8 +1231,9 @@ public final class SyncActivity extends Activity {
             LinearLayout row;
             if(view==null){
                 row=new LinearLayout(SyncActivity.this);
-                row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(0,dp(6),0,dp(6));
+                row.setGravity(Gravity.CENTER_VERTICAL);row.setBackgroundResource(R.drawable.pc_card);row.setPadding(dp(8),dp(8),dp(5),dp(8));
                 ImageView thumb=new ImageView(SyncActivity.this);
+                thumb.setBackgroundResource(R.drawable.pc_thumb);thumb.setClipToOutline(true);
                 thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);row.addView(thumb,dp(60),dp(60));
                 TextView text=new TextView(SyncActivity.this);text.setPadding(dp(8),0,0,0);
                 row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
@@ -1229,7 +1261,7 @@ public final class SyncActivity extends Activity {
                 }
             };
             thumb=new ImageView(getContext());thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            thumb.setBackgroundColor(0xff202328);
+            square.setBackgroundResource(R.drawable.pc_thumb);square.setClipToOutline(true);
             square.addView(thumb,new FrameLayout.LayoutParams(-1,-1));
             box=mediaCheck();
             box.setBackground(null);
@@ -1241,13 +1273,13 @@ public final class SyncActivity extends Activity {
             checkParams.setMargins(0,dp(4),dp(4),0);
             square.addView(box,checkParams);
             cloud=new Cloud();
-            cloud.setLayerType(View.LAYER_TYPE_SOFTWARE,null);
-            cloud.paint.setShadowLayer(1.5f,0f,0f,0xff000000);
+            cloud.setBackgroundResource(R.drawable.pc_thumb);
+
             FrameLayout.LayoutParams cloudParams=new FrameLayout.LayoutParams(dp(28),dp(28),Gravity.TOP|Gravity.LEFT);
             cloudParams.setMargins(dp(5),dp(5),0,0);
             square.addView(cloud,cloudParams);
             addView(square,new LinearLayout.LayoutParams(-1,-2));
-            label=new TextView(getContext());label.setTextSize(11);label.setSingleLine(true);
+            label=new TextView(getContext());label.setPadding(0,dp(4),0,0);label.setTextSize(12);label.setSingleLine(true);
             label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);label.setGravity(Gravity.CENTER);
             addView(label,new LinearLayout.LayoutParams(-1,-2));
         }
@@ -1272,7 +1304,7 @@ public final class SyncActivity extends Activity {
         @Override protected void onDraw(Canvas c){
             c.scale(getWidth()/32f,getHeight()/32f);
             paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.8f);paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(OK.equals(state)?0xff61dba1:NEW.equals(state)?0xff78baff:ERROR.equals(state)?0xffff8279:0xffb3b6bc);
+            paint.setColor(getColor(OK.equals(state)?R.color.pc_success:NEW.equals(state)?R.color.pc_accent:ERROR.equals(state)?R.color.pc_error:R.color.pc_muted));
             Path p=new Path();p.moveTo(9,24);p.cubicTo(1,24,1,13,8,13);p.cubicTo(10,3,23,4,24,14);
             p.cubicTo(31,14,31,24,24,24);p.close();c.drawPath(p,paint);
             if(OK.equals(state)){c.drawLine(12,16,15,19,paint);c.drawLine(15,19,20,13,paint);}
