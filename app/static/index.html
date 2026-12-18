@@ -102,7 +102,7 @@
       </span>
     </div>
     <div id="banner" class="banner" hidden>
-      <span id="banner-text"></span>
+      <span id="banner-text" role="status"></span>
       <button id="banner-btn" type="button" hidden></button>
     </div>
   </header>
@@ -158,7 +158,7 @@
 <div id="up-modal" class="up-overlay" role="dialog" aria-modal="true" aria-labelledby="up-title" hidden>
   <section class="up-dialog">
     <header class="up-head">
-      <div><h2 id="up-title">Загрузка фото и видео</h2></div>
+      <div><h2 id="up-title" aria-live="polite">Загрузка фото и видео</h2></div>
       <button id="up-close" type="button" class="icon" aria-label="Закрыть загрузку">✕</button>
     </header>
     <div id="up-offline" class="up-offline" hidden role="status">
@@ -168,7 +168,7 @@
     </div>
     <label class="up-pick">
       <input id="up-files" type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/tiff,image/heic,image/heif,video/mp4,video/quicktime,video/webm,video/x-msvideo,video/mpeg,video/mp2t,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,.mp4,.mov,.m4v,.3gp,.webm,.mts,.m2ts,.avi,.mpg,.mpeg,.vob">
-      <span>Выбрать файлы</span>
+      <span>Выбрать файлы</span><small></small>
     </label>
     <div class="up-field">
       <label for="up-folder">Папка назначения для всех выбранных файлов</label>

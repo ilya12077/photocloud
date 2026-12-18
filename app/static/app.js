@@ -72,6 +72,14 @@ const LOGIN_ERRORS = {
 };
 
 async function showLogin(msg) {
+  $('up-modal').hidden = true;
+  UP.abort?.abort();
+  UP.files = [];
+  UP.folderEdited = false;
+  $('up-selected').replaceChildren();
+  $('up-pending').replaceChildren();
+  $('up-history').open = false;
+  $('albums-panel').close(); $('album-links').replaceChildren();
   stopPoll(); closeViewer(true); $('pk-offer').hidden = true; PK.auto = false;
   $('main').hidden = true; $('login').hidden = false;
   $('login-form').hidden = false; $('tfa-form').hidden = true;
@@ -484,6 +492,11 @@ let uploadStep = 0;
 function renderUploadStep() {
   const result = !$('up-result').hidden;
   const step = UP.busy ? 3 : result ? 4 : UP.files.length ? uploadStep : 0;
+  const dialog = document.querySelector('.up-dialog');
+  if (dialog.dataset.step !== String(step)) {
+    dialog.dataset.step = step;
+    dialog.scrollTop = 0;
+  }
   $('up-title').textContent = ['Выберите фото и видео','Куда загрузить?','Подтвердите загрузку','Загрузка','Результат'][step];
   document.querySelector('.up-pick').hidden = step !== 0;
   document.querySelector('.up-field').hidden = step !== 1;
@@ -491,7 +504,7 @@ function renderUploadStep() {
   $('up-history').hidden = step !== 0 && step !== 4;
   $('up-back').hidden = step !== 1 && step !== 2;
   $('up-next').hidden = step > 1 || !UP.files.length;
-  $('up-next').textContent = step === 0 ? 'Выбрать папку' : 'Далее';
+  $('up-next').textContent = step === 0 ? 'Выбрать папку · ' + UP.files.length : 'Далее';
   $('up-next').disabled = step === 1 && !UP.available;
   $('up-review').hidden = step !== 2;
   if (step === 2) $('up-review').textContent = 'Файлов: ' + UP.files.length + ' · ' +
@@ -614,7 +627,7 @@ async function upLoadFolders() {
   UP.loadingFolders = true;
   UP.storageDisabled = false;
   UP.available = false;
-  $('up-submit').disabled = true;
+  upSyncSubmit();
   $('up-status').textContent = 'Проверяю, включён ли компьютер с галереей…';
   try {
     const r = await api('/api/upload/folders');
@@ -847,7 +860,7 @@ function upProgressTracker(totalBytes, count) {
     if (window.PhotoCloudProgress) {
       try { window.PhotoCloudProgress.postMessage([update, ordinal, count, sent, total, Math.round(speed)].join(':')); } catch (_) {}
     } else androidUpload(update);
-    $('up-progress-caption').textContent = (checking ? 'Проверка SHA-256 на ПК' :
+    $('up-progress-caption').textContent = (checking ? 'Проверка файла на ПК' :
       'Передача файлов') + (label ? ' · ' + label : '');
     $('up-progress-stats').textContent =
       'Передано ' + upByteSize(sent) + ' из ' + upByteSize(total) +
@@ -972,7 +985,11 @@ function androidUpload(event) {
 }
 async function upUpload() {
   if (!UP.files.length || UP.busy) return;
-  if (!await upLoadFolders() || UP.busy || !UP.files.length) return;
+  const selection = UP.files, destination = $('up-folder').value;
+  const retry = !$('up-result').hidden;
+  if (!await upLoadFolders() || UP.busy || !UP.files.length || $('up-modal').hidden ||
+      selection !== UP.files || destination !== $('up-folder').value ||
+      (retry ? $('up-result').hidden : uploadStep !== 2)) return;
   const folder = $('up-folder').value.trim().replace(/\/+$/, '');
   if (folder && (!folder.split('/').every(upSafeName) || folder.split('/').some(
       x => ['restored','.photocloud','photocloud-uploads'].includes(x.toLowerCase())))) {
@@ -1112,7 +1129,7 @@ async function upUpload() {
     androidUpload([ctrl.signal.aborted ? 'stop' : 'done', UP.done, skips.length, errors.length].join(':'));
     UP.busy = false; UP.abort = null;
     $('up-cancel').hidden = true;
-    UP.files = files.filter((_, i) => remaining.has(i));
+    UP.files = $('main').hidden ? [] : files.filter((_, i) => remaining.has(i));
     $('up-files').value = '';
     upRenderSelection();
     if (previewComplete) {
@@ -1216,7 +1233,7 @@ async function wake() {
   } catch (_) {
     wakePending = false;
     upPcStatus('down', true);
-    banner('Не удалось разбудить ПК', 'Разбудить ПК', wake, !!s.wake_failed);
+    banner('Не удалось разбудить ПК', 'Разбудить ПК', wake, true);
     poll(10000); return false;
   }
   wakePending = false;
@@ -1242,7 +1259,7 @@ async function poll(delay) {
     // сами не будим: включает только пользователь по кнопке
     // эскизы сетки хранятся на сервере — без ПК не открываются только фото и видео целиком
     banner((s.wake_failed ? 'Не удалось разбудить ПК' : 'Компьютер выключен') +
-      (ix.count ? ' · доступны эскизы' : ''),
+      (ix.count ? ' · доступны сохранённые эскизы' : ''),
       st.me && st.me.can_wake === false ? null : 'Разбудить ПК', wake, !!s.wake_failed);
     next = 10000;
   } else if (s.pc === 'waking') {
@@ -1370,6 +1387,16 @@ function readRoute() {
   $('sort').value = st.sort; $('rec').checked = st.rec;
 }
 
+function markNavigation() {
+  const inAlbum = location.hash.startsWith('#/') && location.hash.length > 2;
+  for (const id of ['nav-home', 'nav-albums']) {
+    const current = !STARRED && !HID && (id === 'nav-albums') === inAlbum;
+    if (current) $(id).setAttribute('aria-current','page');
+    else $(id).removeAttribute('aria-current');
+  }
+}
+window.addEventListener('hashchange', markNavigation);
+markNavigation();
 function go(folder) { location.hash = '#/' + folder.split('/').filter(Boolean).map(encodeURIComponent).join('/'); }
 
 window.addEventListener('hashchange', () => { readRoute(); if (st.lib) { render(); window.scrollTo(0, 0); } });
@@ -2316,7 +2343,7 @@ function setCols(n, cx, cy) {
   draw(true); updateScrub();
 }
 
-const gridActive = () => !$('main').hidden && $('viewer').hidden;
+const gridActive = () => !$('main').hidden && $('viewer').hidden && $('up-modal').hidden && !$('albums-panel').open;
 const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
 
 document.addEventListener('touchstart', (e) => {

@@ -496,7 +496,7 @@ tr.lvl-warning td { color: #b8860b; } tr.lvl-error td, tr.lvl-critical td { colo
   place-items:center; gap:4px; padding:8px 2px; color:var(--fg); font-size:.75rem; overflow-wrap:anywhere; }
 #phone-nav svg { width:24px; height:24px; stroke:currentColor; stroke-width:1.8;
   stroke-linejoin:round; stroke-linecap:round; fill:none; }
-#nav-home svg, #phone-nav button:active, #albums-panel strong { color:var(--accent); }
+#phone-nav button:active, #albums-panel strong { color:var(--accent); }
 body:has(#viewer:not([hidden]), #selbar:not([hidden])) #phone-nav,
 #main:has(#phone-nav:not([hidden])) :is(#phone-settings,#phone-sync) { display:none; }
 body:has(#phone-nav:not([hidden])) .toast { bottom:calc(84px + env(safe-area-inset-bottom)); }
@@ -536,4 +536,39 @@ body:has(#phone-nav:not([hidden])) .toast { bottom:calc(84px + env(safe-area-ins
     .banner { transition:opacity .2s, display .2s allow-discrete; }
     .banner[hidden] { opacity:0; }
   }
+}
+
+.up-pick small:empty { display:none; }
+.up-dialog, .up-duplicate-panel { min-width:0; overflow-wrap:anywhere; }
+.up-dialog select, .up-dialog .icon, .top .txt, .login-card button, .menu .mi {
+  min-height:48px; border-radius:14px;
+}
+.up-dialog .icon { min-width:48px; }
+.up-actions, .up-head { gap:8px; }
+.login-card, .up-result { border-radius:16px; }
+.top .icon svg { width:22px; height:22px; stroke-width:2; }
+#phone-nav svg { stroke-width:2; }
+#phone-nav button { min-height:56px; }
+#phone-nav button[aria-current] { color:var(--accent); }
+#phone-nav button:focus-visible, .up-pick:focus-within { outline:2px solid var(--accent); outline-offset:-2px; }
+#albums-panel form { position:sticky; top:-16px; background:var(--surface); padding-block:8px; }
+#album-links { overflow-wrap:anywhere; }
+#banner-text { min-width:0; overflow-wrap:anywhere; }
+@media (max-width:560px) {
+  .top .row { padding-inline:16px; }
+  .tools { min-width:0; flex:1; justify-content:flex-end; }
+  .tools select { min-width:0; max-width:100%; flex:0 1 auto; }
+  .sel-acts { margin-left:0; }
+  .sel-acts .txt { height:auto; overflow-wrap:anywhere; }
+  #up-status { flex-basis:100%; }
+  #up-status:empty { display:none; }
+  .up-folder-row { flex-direction:column; }
+  .up-folder-row select { width:100%; flex:auto; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .tile img { transition:opacity .2s, transform .18s; }
+  .up-dialog :is(.up-field,#up-review,.up-result,.up-progress-wrap):not([hidden]) { animation:pcAppear .2s ease-out; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .tile img { transition:none; }
 }
