@@ -528,6 +528,9 @@ function upResetResult() {
   $('up-progress').value = 0;
   $('up-progress-caption').textContent = '';
   $('up-progress-stats').textContent = '';
+  $('up-verification').open = false;
+  $('up-verification').hidden = true;
+  $('up-verification-text').textContent = 'Проверка SHA-256 на ПК. Сверяем содержимое полученного файла перед подтверждением загрузки.';
   upSyncSubmit();
 }
 function upShowResult(done, skipped, errors, stopped) {
@@ -860,6 +863,7 @@ function upProgressTracker(totalBytes, count) {
     if (window.PhotoCloudProgress) {
       try { window.PhotoCloudProgress.postMessage([update, ordinal, count, sent, total, Math.round(speed)].join(':')); } catch (_) {}
     } else androidUpload(update);
+    $('up-verification').hidden = !checking;
     $('up-progress-caption').textContent = (checking ? 'Проверка файла на ПК' :
       'Передача файлов') + (label ? ' · ' + label : '');
     $('up-progress-stats').textContent =

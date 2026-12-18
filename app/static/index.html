@@ -188,9 +188,13 @@
       <span id="up-status" role="status" aria-live="polite"></span>
     </div>
     <div id="up-progress-wrap" class="up-progress-wrap" hidden>
-      <progress id="up-progress" max="100" value="0"></progress>
+      <progress aria-label="Передано файлов по объёму" id="up-progress" max="100" value="0"></progress>
       <span id="up-progress-caption"></span>
       <span id="up-progress-stats" aria-live="off"></span>
+      <details id="up-verification" hidden>
+        <summary>Подробности проверки</summary>
+        <span id="up-verification-text"></span>
+      </details>
     </div>
     <div id="up-result" class="up-result" role="status" aria-live="polite" hidden>
       <span id="up-result-icon" class="up-result-icon" aria-hidden="true">✓</span>
