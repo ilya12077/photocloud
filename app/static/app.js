@@ -1445,7 +1445,9 @@ function render() {
   const fwrap = $('folders'); fwrap.replaceChildren();
   // в избранном и скрытых — только папки, где что-то есть
   const kids = HID || STARRED ? st.children[fi].filter((c) => st.totals[c] > 0) : st.children[fi];
-  for (const c of kids) {
+  // В приложении папки открываются через нижнюю вкладку «Альбомы».
+  fwrap.hidden = !$('phone-nav').hidden;
+  for (const c of fwrap.hidden ? [] : kids) {
     const path = lib.folders[c];
     const card = el('a', 'folder'); card.href = '#/'; card.title = path;
     card.onclick = (e) => { e.preventDefault(); go(path); };
@@ -1469,8 +1471,10 @@ function render() {
 
   const videos = list.reduce((n, p) => n + (p[6] & F_VIDEO ? 1 : 0), 0);
   $('summary').textContent = list.length ? count(list.length) + (videos ? `, из них видео: ${videos.toLocaleString('ru')}` : '') + (st.rec && kids.length ? ' — с подпапками' : '') : '';
-  $('empty').hidden = list.length > 0 || kids.length > 0;
-  $('empty').textContent = HID ? 'Скрытых файлов нет' : STARRED ? 'В избранном пока ничего нет — добавьте файлы в избранное ☆' : 'Здесь пусто';
+  $('empty').hidden = list.length > 0 || (!fwrap.hidden && kids.length > 0);
+  $('empty').textContent = fwrap.hidden && kids.length && !st.rec
+    ? 'Файлы находятся в подпапках. Откройте «Альбомы» или включите «Файлы из подпапок» в меню.'
+    : HID ? 'Скрытых файлов нет' : STARRED ? 'В избранном пока ничего нет — добавьте файлы в избранное ☆' : 'Здесь пусто';
 
   relayout(false);
 }

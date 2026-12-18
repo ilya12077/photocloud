@@ -25,7 +25,7 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:statusBarColor">@color/pc_canvas</item>
-        <item name="android:navigationBarColor">@color/pc_canvas</item>
+        <item name="android:navigationBarColor">@color/pc_surface</item>
         <item name="android:alertDialogTheme">@style/PhotoDialog</item>
         <item name="android:popupBackground">@drawable/pc_card</item>
     </style>
