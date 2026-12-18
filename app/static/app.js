@@ -1470,8 +1470,8 @@ function render() {
   st.list = groupList(list);
 
   const videos = list.reduce((n, p) => n + (p[6] & F_VIDEO ? 1 : 0), 0);
-  $('summary').hidden = fwrap.hidden;
-  $('summary').textContent = list.length ? count(list.length) + (videos ? `, из них видео: ${videos.toLocaleString('ru')}` : '') + (st.rec && kids.length ? ' — с подпапками' : '') : '';
+  $('summary').hidden = !!window.PhotoCloudApp;
+  $('summary').textContent = !window.PhotoCloudApp && list.length ? count(list.length) + (videos ? `, из них видео: ${videos.toLocaleString('ru')}` : '') + (st.rec && kids.length ? ' — с подпапками' : '') : '';
   $('empty').hidden = list.length > 0 || (!fwrap.hidden && kids.length > 0);
   $('empty').textContent = fwrap.hidden && kids.length && !st.rec
     ? 'Файлы находятся в подпапках. Откройте «Альбомы» или включите «Файлы из подпапок» в меню.'
