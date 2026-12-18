@@ -5,8 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#111214" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111214">
 <title>Галерея</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23e8a33d'/%3E%3Ccircle cx='16' cy='17' r='6.5' fill='none' stroke='%23111' stroke-width='3'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css">
@@ -108,6 +107,15 @@
     </div>
   </header>
 
+  <nav id="phone-nav" aria-label="Разделы" hidden>
+  <button type="button" id="nav-home"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v16H3z M3 16l6-6 4 4 3-3 5 5 M16 8h.1"/></svg>Галерея</button>
+  <button type="button" id="nav-albums"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 6h8l2 2h10v12H2z M5 3h7l2 2h6"/></svg>Альбомы</button>
+  <button type="button" id="nav-sync"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11a9 9 0 0 1 16-5l2 2m0-5v5h-5 M21 13a9 9 0 0 1-16 5l-2-2m0 5v-5h5"/></svg>Синхронизация</button>
+  <button type="button" id="nav-settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 18h10m4 0h4M7 4h4v4H7zM13 16h4v4h-4z"/></svg>Настройки</button></nav>
+<dialog id="albums-panel" aria-label="Альбомы">
+  <form method="dialog"><strong>Альбомы</strong><button>Закрыть</button></form>
+  <div id="album-links"></div>
+</dialog>
   <div id="folders" class="folders"></div>
   <div id="summary" class="summary"></div>
   <div id="grid" class="vgrid"></div>
@@ -160,7 +168,7 @@
     </div>
     <label class="up-pick">
       <input id="up-files" type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/tiff,image/heic,image/heif,video/mp4,video/quicktime,video/webm,video/x-msvideo,video/mpeg,video/mp2t,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,.mp4,.mov,.m4v,.3gp,.webm,.mts,.m2ts,.avi,.mpg,.mpeg,.vob">
-      <span>Выбрать файлы</span><small>Можно также перетащить файлы в окно галереи</small>
+      <span>Выбрать файлы</span>
     </label>
     <div class="up-field">
       <label for="up-folder">Папка назначения для всех выбранных файлов</label>
@@ -171,7 +179,10 @@
       <small>Можно выбрать существующую папку или создать новую внутри выбранной.</small>
     </div>
     <div id="up-selected" class="up-selected" aria-live="polite"></div>
+    <p id="up-review" hidden></p>
     <div class="up-actions">
+      <button id="up-back" type="button" hidden>Назад</button>
+      <button id="up-next" type="button" hidden>Далее</button>
       <button id="up-submit" type="button" disabled>Загрузить</button>
       <button id="up-cancel" type="button" hidden>Остановить</button>
       <span id="up-status" role="status" aria-live="polite"></span>
@@ -194,8 +205,8 @@
         </div>
       </div>
     </div>
-    <div class="up-pending-head"><h3>Уже получены · ожидают переноса в архив</h3><button id="up-refresh" class="txt" type="button">Обновить</button></div>
-    <div id="up-pending" class="up-pending"><small>Загружаю очередь…</small></div>
+    <details id="up-history"><summary>Очередь на ПК</summary><div class="up-pending-head"><h3>Уже получены · ожидают переноса в архив</h3><button id="up-refresh" class="txt" type="button">Обновить</button></div>
+    <div id="up-pending" class="up-pending"><small>Загружаю очередь…</small></div></details>
   </section>
   <div id="up-duplicate-dialog" class="up-duplicate-dialog" role="alertdialog"
        aria-modal="true" aria-labelledby="up-duplicate-title" aria-describedby="up-duplicate-text" hidden>

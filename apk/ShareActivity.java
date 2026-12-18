@@ -520,9 +520,10 @@ public final class ShareActivity extends Activity {
                     String files = parts[2].equals("0") ? "Подготовка · файлов: " + parts[3] : "Файл " + parts[2] + " из " + parts[3];
                     String volume = SyncActivity.byteSize(sent) + " из " + SyncActivity.byteSize(total);
                     String title = stage + " · " + percent + "%";
-                    line = files + " · " + rate;
+                    String expanded = files + " · " + rate;
+                    line = expanded.startsWith("Файл ") ? expanded.substring(5) : expanded;
                     b.setContentTitle(title).setStyle(new android.app.Notification.BigTextStyle()
-                        .bigText(line + "\nПередано " + volume + "\nОсталось " + SyncActivity.byteSize(left)
+                        .bigText(expanded + "\nПередано " + volume + "\nОсталось " + SyncActivity.byteSize(left)
                             + " · " + eta));
                 }
                 nm.notify(41, b.setContentText(line).setProgress(100, percent, false).build());

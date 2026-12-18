@@ -76,7 +76,7 @@ public final class SyncActivity extends Activity {
         b.setStateListAnimator(null);
         b.setBackgroundResource(primary?R.drawable.pc_primary:R.drawable.pc_secondary);
         b.setSingleLine(false);b.setHorizontallyScrolling(false);b.setGravity(Gravity.CENTER);
-        b.setMinHeight(dp(46));b.setMinWidth(0);
+        b.setMinHeight(dp(48));b.setMinWidth(0);
         b.setPadding(dp(12),dp(8),dp(12),dp(8));
         b.setTextSize(14);b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         android.content.res.ColorStateList tint=new android.content.res.ColorStateList(
@@ -312,31 +312,14 @@ public final class SyncActivity extends Activity {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(0,0,0,0);
         scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
-        // Normal layout measurement: no speculative GridView cell width or custom height.
-        int screenWidth=getResources().getConfiguration().screenWidthDp;
-        int columns=Math.max(1,Math.min(4,(screenWidth-48)/128));
-        LinearLayout row=null;
-        for(int i=0;i<options.size();i++){
-            if(i%columns==0){
-                row=new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setBaselineAligned(false);
-                content.addView(row,new LinearLayout.LayoutParams(-1,-2));
-            }
-            String p=options.get(i);
+        for(String p:options){
             FolderTile tile=new FolderTile();
             tile.bind(p);
             tile.setOnClickListener(v->{if(!closed)tiles.destinationDialog(p);});
             tiles.views.put(p,tile);
-            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
-            cell.setMargins(dp(4),dp(4),dp(4),dp(4));
-            row.addView(tile,cell);
-        }
-        int remaining=(columns-options.size()%columns)%columns;
-        for(int i=0;i<remaining;i++){
-            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1);
-            cell.setMargins(dp(4),dp(4),dp(4),dp(4));
-            row.addView(new View(this),cell);
+            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(-1,-2);
+            cell.bottomMargin=dp(8);
+            content.addView(tile,cell);
         }
         PhotoDialog picker=new PhotoDialog(this).setTitle("Папки телефона")
             .setView(scroll).setPositiveButton("Готово",null);
@@ -362,7 +345,7 @@ public final class SyncActivity extends Activity {
             addView(header);
             path=line(15,2);
             path.setTypeface(Typeface.DEFAULT_BOLD);
-            path.setMinLines(2);
+            path.setMinLines(1);
             path.setGravity(Gravity.CENTER_VERTICAL);
             addView(path,new LinearLayout.LayoutParams(-1,-2));
             fullPath=new TextView(getContext());
@@ -716,6 +699,8 @@ public final class SyncActivity extends Activity {
         selectAll.setText(clear?"Снять выделение":"Выбрать всё");
         selectAll.setEnabled(!busy&&(availableNew>0||selected>0));
         exclude.setText(toUpload==0&&toRestore>0?"Вернуть в синхронизацию":"Исключить");
+        exclude.setVisibility(selected>0?View.VISIBLE:View.GONE);
+        send.setVisibility(toUpload>0?View.VISIBLE:View.GONE);
         exclude.setEnabled(!busy&&!partial&&(toUpload>0||toRestore>0));
         send.setText(pcState==PcState.READY?
             String.format(Locale.getDefault(),"Загрузить %d · %.1f МБ",toUpload,bytes/1e6):pcLabel(pcState));
@@ -809,7 +794,7 @@ public final class SyncActivity extends Activity {
         for(Photo f:entries)if(f.selected&&uploadable(f)){batch.add(f);targets.add(destination(f.folder));}
         if(batch.isEmpty())return;
         new PhotoDialog(this).setTitle("Загрузить "+batch.size()+" файлов?")
-            .setMessage("В архиве: "+String.join(", ",targets)+"\nПри совпадении имён файлы будут автоматически переименованы."+
+            .setMessage("Куда загрузить: "+String.join(", ",targets)+"\nПри совпадении имён файлы будут автоматически переименованы."+
                 (granted("ACCESS_MEDIA_LOCATION")?"":"\nGPS может быть скрыт Android."))
             .setPositiveButton("Загрузить",(d,i)->upload(batch)).setNegativeButton("Отмена",null).show();
     }
@@ -1244,13 +1229,23 @@ public final class SyncActivity extends Activity {
                 thumb.setBackgroundResource(R.drawable.pc_thumb);thumb.setClipToOutline(true);
                 thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);row.addView(thumb,dp(60),dp(60));
                 TextView text=new TextView(SyncActivity.this);text.setPadding(dp(8),0,0,0);
-                row.addView(text,new LinearLayout.LayoutParams(0,-2,1));
+                LinearLayout info=new LinearLayout(SyncActivity.this);
+                info.setOrientation(LinearLayout.VERTICAL);
+                text.setSingleLine(true);
+                text.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                info.addView(text,new LinearLayout.LayoutParams(-1,-2));
+                TextView detail=new TextView(SyncActivity.this);
+                detail.setTextSize(13);
+                detail.setPadding(dp(8),dp(3),0,0);
+                info.addView(detail);
+                row.addView(info,new LinearLayout.LayoutParams(0,-2,1));
                 row.addView(new Cloud(),dp(36),dp(36));
                 row.addView(mediaCheck());
             }else row=(LinearLayout)view;
             bindPreview((ImageView)row.getChildAt(0),f,dp(60));
-            TextView label=(TextView)row.getChildAt(1);
-            label.setText(f.name+"\n"+dateLabel(f)+f.state+" · "+f.folder);
+            LinearLayout info=(LinearLayout)row.getChildAt(1);
+            ((TextView)info.getChildAt(0)).setText(f.name);
+            ((TextView)info.getChildAt(1)).setText(dateLabel(f)+f.state+" · "+f.folder);
             Cloud cloud=(Cloud)row.getChildAt(2);cloud.state=f.state;cloud.invalidate();
             bindSelection(row,(CheckBox)row.getChildAt(3),f);
             return row;

@@ -49,13 +49,48 @@ final class Channels {
         if(!a.isDestroyed() && !a.isFinishing()) Toast.makeText(a,msg,Toast.LENGTH_LONG).show();
     }
     static void settings(Activity a) {
-        new PhotoDialog(a,false).setTitle("Настройки приложения")
-            .setItems(new String[]{"Папки и синхронизация","Канал обновлений · "+label(selected(a)),
-                "Проверить обновления"},(dialog,i)->{
-                if(i==0) a.startActivityForResult(new Intent(a,SyncActivity.class),3);
-                if(i==1) choose(a);
-                if(i==2) check(a,true);
-            }).show();
+        Dialog screen=new Dialog(a,android.R.style.Theme_Material_NoActionBar);
+        ScrollView scroll=new ScrollView(a);
+        LinearLayout body=new LinearLayout(a);
+        body.setOrientation(LinearLayout.VERTICAL);
+        int pad=Math.round(16*a.getResources().getDisplayMetrics().density);
+        body.setPadding(pad,pad,pad,pad);
+        scroll.addView(body);
+        String version="—";
+        try { version=a.getPackageManager().getPackageInfo(a.getPackageName(),0).versionName; }
+        catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
+        String[] rows={"Настройки","Синхронизация","Папки и синхронизация",
+            "Обновления","Канал · "+label(selected(a)),"Проверить обновления",
+            "О приложении","Разрешения Android","Версия "+version,"Назад"};
+        for(int i=0;i<rows.length;i++){
+            final int item=i;
+            boolean link=i==2||i==4||i==5||i==7||i==9;
+            TextView row=link?new Button(a):new TextView(a);
+            row.setText(rows[i]);row.setAllCaps(false);
+            row.setTextSize(i==0?24:16);
+            row.setTextColor(a.getColor(link?R.color.pc_ink:R.color.pc_accent));
+            row.setPadding(pad,pad/2,pad,pad/2);
+            row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+            row.setMinHeight(pad*3);
+            if(link){
+                row.setBackgroundTintList(null);
+                row.setBackgroundResource(R.drawable.pc_secondary);
+                row.setOnClickListener(v->{
+                    screen.dismiss();
+                    if(item==2)a.startActivityForResult(new Intent(a,SyncActivity.class),3);
+                    if(item==4)choose(a);
+                    if(item==5)check(a,true);
+                    if(item==7)a.startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:"+a.getPackageName())));
+                });
+            }
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+            lp.bottomMargin=pad/2;
+            body.addView(row,lp);
+        }
+        screen.setContentView(scroll);
+        screen.show();
+        screen.getWindow().setLayout(-1,-1);
     }
     private static void choose(Activity a) {
         toast(a,"Получаем ветки с GitHub…");
@@ -93,7 +128,8 @@ final class Channels {
             try {
                 long installed=a.getPackageManager().getPackageInfo(a.getPackageName(),0).getLongVersionCode();
                 String prefix=prefix(branch);
-                long newest=0;
+                long newest=0, apkSize=0;
+                String notes="";
                 for(int page=1; page<=5 && newest==0; page++){
                     JSONArray list=github("releases?per_page=50&page="+page);
                     for(int i=0;i<list.length();i++) {
@@ -105,12 +141,21 @@ final class Channels {
                         for(int j=0;j<assets.length();j++) {
                             JSONObject asset=assets.getJSONObject(j);
                             if("PhotoCloud.apk".equals(asset.optString("name")) && "uploaded".equals(asset.optString("state")))
-                                newest=Math.max(newest,Long.parseLong(tag.substring(prefix.length())));
+                                {
+                                    long candidate=Long.parseLong(tag.substring(prefix.length()));
+                                    if(candidate>newest){
+                                        newest=candidate;
+                                        apkSize=asset.optLong("size",0);
+                                        notes=r.optString("body","").trim();
+                                    }
+                                }
                         }
                     }
                     if(list.length()<50) break;
                 }
                 final long version=newest;
+                final String sizeLabel=apkSize>0?String.format(Locale.getDefault()," · %.1f МБ",apkSize/1e6):"";
+                final String changes=notes.isEmpty()?"":"\n\n"+(notes.length()>240?notes.substring(0,240)+"…":notes);
                 a.runOnUiThread(()->{
                     if(a.isDestroyed() || a.isFinishing() || !branch.equals(selected(a))) return;
                     if(version<=installed){
@@ -119,7 +164,7 @@ final class Channels {
                         return;
                     }
                     new PhotoDialog(a).stackActions().setTitle("Доступно обновление")
-                        .setMessage("PhotoCloud · сборка "+version+"\nКанал: "+label(branch)+"\n\nСкачать и установить обновление?")
+                        .setMessage("Сборка "+installed+" → "+version+sizeLabel+"\nКанал: "+label(branch)+changes+"\n\nСкачать и установить обновление?")
                         .setNegativeButton("Позже",null)
                         .setPositiveButton("Скачать",(dialog,i)->{
                             if(branch.equals(selected(a))) a.startActivity(new Intent(a,UpdateActivity.class)
