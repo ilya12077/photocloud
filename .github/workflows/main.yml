@@ -9,6 +9,10 @@
 
 name: Publish Docker image
 
+concurrency:
+  group: photocloud-docker-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
