@@ -115,7 +115,7 @@ public final class SyncActivity extends Activity {
         folders=button("Папки",v->pick());
         styleButton(folders,R.drawable.pc_folder,false);
         tools.addView(folders,new LinearLayout.LayoutParams(0,-1,1));
-        tools.addView(new View(this),dp(8),1);
+        tools.addView(new View(this),dp(8),-1);
         exclude=button("Исключить",v->changeSelectedExclusion());
         styleButton(exclude,R.drawable.pc_remove,false);
         tools.addView(exclude,new LinearLayout.LayoutParams(0,-1,1));
@@ -329,7 +329,7 @@ public final class SyncActivity extends Activity {
         }
         int remaining=(columns-options.size()%columns)%columns;
         for(int i=0;i<remaining;i++){
-            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,1,1);
+            LinearLayout.LayoutParams cell=new LinearLayout.LayoutParams(0,-1,1);
             cell.setMargins(dp(4),dp(4),dp(4),dp(4));
             row.addView(new View(this),cell);
         }

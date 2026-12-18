@@ -233,7 +233,7 @@ final class PhotoDialog {
         });
         if(main)positive=b;
         actions.setVisibility(View.VISIBLE);
-        if(actions.getChildCount()>0)actions.addView(new View(host),main?actions.getChildCount():0,new LinearLayout.LayoutParams(dp(8),1));
+        if(actions.getChildCount()>0)actions.addView(new View(host),main?actions.getChildCount():0,new LinearLayout.LayoutParams(dp(8),-1));
         actions.addView(b,main?actions.getChildCount():0,new LinearLayout.LayoutParams(0,-1,1));
     }
     PhotoDialog setPositiveButton(String label,DialogInterface.OnClickListener l){
