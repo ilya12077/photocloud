@@ -557,7 +557,33 @@ function upSelectFolder(path) {
   }
   select.value = path;
 }
+let wakePending = false, folderSeq = 0;
+function upOffline(pc, message) {
+  UP.available = false;
+  const waking = pc === 'waking' || wakePending;
+  UP.offlineMessage = waking ? 'Компьютер просыпается…' : message;
+  $('up-offline').hidden = false;
+  $('up-offline-title').textContent = waking ? 'Пробуждение ПК' :
+    pc === 'down' ? 'Компьютер выключен' : 'Загрузка недоступна';
+  $('up-offline-text').textContent = UP.offlineMessage;
+  $('up-recheck').hidden = waking || pc !== 'down' || st.me?.can_wake === false;
+  $('up-status').textContent = '';
+  upSyncSubmit();
+}
+function upPcStatus(pc, failed) {
+  if ($('up-modal').hidden || UP.busy) return;
+  if (pc === 'down' || pc === 'waking') {
+    UP.storageDisabled = false;
+    upOffline(pc, failed ? 'Не удалось разбудить ПК. Попробуйте ещё раз.' :
+      'После пробуждения ПК загрузка станет доступна автоматически.');
+  } else if (pc === 'up' && !UP.available && !UP.loadingFolders && !UP.storageDisabled) {
+    upLoadFolders();
+  }
+}
 async function upLoadFolders() {
+  const request = ++folderSeq;
+  UP.loadingFolders = true;
+  UP.storageDisabled = false;
   UP.available = false;
   $('up-submit').disabled = true;
   $('up-status').textContent = 'Проверяю, включён ли компьютер с галереей…';
@@ -565,31 +591,30 @@ async function upLoadFolders() {
     const r = await api('/api/upload/folders');
     if (!r.ok) throw new Error('Не удалось проверить состояние ПК.');
     const data = await r.json();
+    if (request !== folderSeq) return false;
     const selected = UP.folderEdited ? $('up-folder').value : (data.default_folder || '');
     $('up-folder').replaceChildren(...[...new Set(['', ...(data.folders || []), selected])].map(name => {
       const item = el('option', null, name || 'Корень галереи'); item.value = name; return item;
     }));
     upSelectFolder(selected);
     UP.available = !!data.ready;
-    UP.offlineMessage = data.message ||
-      (UP.available ? '' : 'ПК выключен. Включите компьютер — загрузка недоступна.');
-    $('up-offline').hidden = UP.available;
-    $('up-offline-text').textContent = UP.offlineMessage;
-    upSyncSubmit();
-    $('up-status').textContent = UP.available
-      ? (UP.files.length ? 'ПК подключён. Файлы готовы к отправке.' : 'ПК подключён. Выберите файлы.')
-      : UP.offlineMessage;
+    UP.storageDisabled = !UP.available && data.pc_online === true;
+    if (UP.available) {
+      $('up-offline').hidden = true;
+      UP.offlineMessage = '';
+      upSyncSubmit();
+      $('up-status').textContent = UP.files.length ? 'ПК подключён. Файлы готовы к отправке.' : 'ПК подключён. Выберите файлы.';
+    } else if (UP.storageDisabled) upOffline('up', data.message);
+    else upOffline(st.pc === 'waking' ? 'waking' : 'down', 'После пробуждения ПК загрузка станет доступна автоматически.');
   } catch (_) {
-    UP.available = false;
-    UP.offlineMessage = 'Не удалось связаться с сервером и проверить ПК. Повторите проверку.';
-    $('up-offline').hidden = false;
-    $('up-offline-text').textContent = UP.offlineMessage;
-    $('up-status').textContent = UP.offlineMessage;
-    $('up-submit').disabled = true;
+    if (request !== folderSeq) return false;
+    upOffline('error', 'Сервер недоступен. Повторяем проверку автоматически.');
+  } finally {
+    if (request === folderSeq) UP.loadingFolders = false;
   }
   return UP.available;
 }
-$('up-recheck').addEventListener('click', () => upLoadFolders());
+$('up-recheck').addEventListener('click', () => wake());
 async function upLoadPending() {
   if (UP.busy || $('up-modal').hidden) return;
   try {
@@ -955,8 +980,7 @@ async function upUpload() {
       offline = true;
       UP.available = false;
       UP.offlineMessage = error.message;
-      $('up-offline').hidden = false;
-      $('up-offline-text').textContent = error.message + ' Включите ПК и повторите загрузку.';
+      upOffline(/Restored/i.test(error.message) ? 'up' : 'down', error.message);
     }
   }
   async function drainVerification() {
@@ -1134,11 +1158,20 @@ function banner(text, btnText, onClick, bad) {
 }
 
 async function wake() {
-  banner('Отправляю команду включения…');
+  if (wakePending || st.me?.can_wake === false) return false;
+  wakePending = true;
+  upPcStatus('waking');
+  banner('Отправляю команду пробуждения…');
   try {
     const r = await api('/api/wake', { method: 'POST' });
-    if (!r.ok) { banner('Сервис автоматизации не ответил на команду включения', 'Повторить', wake, true); poll(10000); return false; }
-  } catch (_) {}
+    if (!r.ok) throw new Error();
+  } catch (_) {
+    wakePending = false;
+    upPcStatus('down', true);
+    banner('Не удалось разбудить ПК', 'Разбудить ПК', wake, true);
+    poll(10000); return false;
+  }
+  wakePending = false;
   poll(1500);
 }
 
@@ -1152,6 +1185,7 @@ async function poll(delay) {
     return;
   }
   const prevPc = st.pc; st.pc = s.pc;
+  upPcStatus(s.pc, s.wake_failed);
   const ix = s.index;
   let next = 30000;
   const metaBusy = ix.meta && ix.meta[1] > 0 && ix.meta[0] < ix.meta[1];
@@ -1159,9 +1193,9 @@ async function poll(delay) {
   if (s.pc === 'down') {
     // сами не будим: включает только пользователь по кнопке
     // эскизы сетки хранятся на сервере — без ПК не открываются только фото и видео целиком
-    banner((s.wake_failed ? 'Не удалось включить компьютер' : 'Компьютер выключен') +
-      (ix.count ? ' — доступны только сохранённые эскизы, оригиналы недоступны' : ' — включите его для просмотра файлов'),
-      st.me && st.me.can_wake === false ? null : (s.wake_failed ? 'Попробовать ещё раз' : 'Запустить компьютер'), wake, true);
+    banner((s.wake_failed ? 'Не удалось разбудить ПК' : 'Компьютер выключен') +
+      (ix.count ? ' — доступны только сохранённые эскизы, оригиналы недоступны' : ' — разбудите его для просмотра файлов'),
+      st.me && st.me.can_wake === false ? null : 'Разбудить ПК', wake, true);
     next = 10000;
   } else if (s.pc === 'waking') {
     banner(`Компьютер просыпается… (ещё до ${s.wake_left} с)`); next = 2000;
