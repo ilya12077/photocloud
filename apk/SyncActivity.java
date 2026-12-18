@@ -76,7 +76,7 @@ public final class SyncActivity extends Activity {
         b.setStateListAnimator(null);
         b.setBackgroundResource(primary?R.drawable.pc_primary:R.drawable.pc_secondary);
         b.setSingleLine(false);b.setHorizontallyScrolling(false);b.setGravity(Gravity.CENTER);
-        b.setMinHeight(dp(48));b.setMinWidth(0);
+        b.setMinHeight(dp(46));b.setMinWidth(0);
         b.setPadding(dp(12),dp(8),dp(12),dp(8));
         b.setTextSize(14);b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         android.content.res.ColorStateList tint=new android.content.res.ColorStateList(
@@ -109,7 +109,7 @@ public final class SyncActivity extends Activity {
         });
         TextView title=new TextView(this);
         title.setText("Синхронизация");title.setTextSize(23);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setPadding(dp(2),0,0,dp(12));panel.addView(title);
-        LinearLayout tools=new ContentHeightRow(this);
+        LinearLayout tools=new LinearLayout(this);
         tools.setBaselineAligned(false);
         tools.setGravity(Gravity.CENTER_VERTICAL);
         folders=button("Папки",v->pick());
@@ -313,7 +313,7 @@ public final class SyncActivity extends Activity {
         LinearLayout row=null;
         for(int i=0;i<options.size();i++){
             if(i%columns==0){
-                row=new ContentHeightRow(this);
+                row=new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setBaselineAligned(false);
                 content.addView(row,new LinearLayout.LayoutParams(-1,-2));
