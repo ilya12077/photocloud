@@ -38,7 +38,7 @@ public final class SyncActivity extends Activity {
     private SharedPreferences prefs;
     private SQLiteDatabase db;
     private TextView status;
-    private Button folders, send, selectAll, exclude;
+    private Button folders, send, sendAndExclude, selectAll, exclude, stopUpload;
     private ListView list;
     private GridView grid;
     private ViewMode mode;
@@ -184,11 +184,22 @@ public final class SyncActivity extends Activity {
         undoClear=button("Отменить снятие выделения",v->{});
         undoClear.setVisibility(View.GONE);
         panel.addView(undoClear,new LinearLayout.LayoutParams(-1,-2));
-        send=button("Загрузить",v->confirm());
+        send=button("Загрузить",v->confirm(false));
         styleButton(send,R.drawable.pc_upload,true);
         LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(-1,-2);
         sendParams.topMargin=dp(8);panel.addView(send,sendParams);
+        sendAndExclude=button("Загрузить, остальные исключить",v->confirm(true));
+        sendAndExclude.setTextSize(13);
+        LinearLayout.LayoutParams extra=new LinearLayout.LayoutParams(-1,-2);
+        extra.topMargin=dp(8);
+        panel.addView(sendAndExclude,extra);
+        stopUpload=button("Остановить загрузку",v->confirmStop());
+        stopUpload.setVisibility(View.GONE);
+        panel.addView(stopUpload,new LinearLayout.LayoutParams(-1,-2));
         setContentView(panel);
+        if(Build.VERSION.SDK_INT>=33)
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::leaveSync);
         cookie=android.webkit.CookieManager.getInstance().getCookie(ShareActivity.HOME);
         if(cookie==null){lock();return;}
         setBusy(true);
@@ -792,6 +803,12 @@ public final class SyncActivity extends Activity {
         send.setText(pcState==PcState.READY?
             String.format(Locale.getDefault(),"Загрузить %d · %.1f МБ",toUpload,bytes/1e6):pcLabel(pcState));
         send.setEnabled(!busy&&toUpload>0&&!partial&&pcState==PcState.READY);
+        boolean hasOther=false;
+        if(send.isEnabled()){
+            for(Photo f:entries)if(!f.selected&&uploadable(f)){hasOther=true;break;}
+        }
+        sendAndExclude.setVisibility(hasOther?View.VISIBLE:View.GONE);
+        sendAndExclude.setEnabled(send.isEnabled());
     }
     private void changeSelectedExclusion(){
         if(busy||partial)return;
@@ -814,6 +831,36 @@ public final class SyncActivity extends Activity {
             .setMessage(ignoring?"Файлы останутся на телефоне, но не будут предлагаться для загрузки.":"Файлы снова будут учитываться при сверке с архивом.")
             .setPositiveButton(action,(d,i)->applyExclusion(batch,ignoring)).setNegativeButton("Отмена",null).show();
     }
+    private int writeExclusions(List<Photo> batch,boolean ignoring,Map<Photo,String> states)throws IOException{
+        int changed=0;
+        db.beginTransaction();
+        try{
+            for(Photo f:batch){
+                check();
+                if(serverHidden.contains(f.sha)){states.put(f,SERVER_IGNORE);continue;}
+                if(known.contains(f.sha)){states.put(f,OK);remember(f.sha,OK);continue;}
+                if(ignoring){
+                    db.execSQL("INSERT OR IGNORE INTO exclusions(sha) VALUES(?)",new Object[]{f.sha});
+                    db.delete("restored_deletions","sha=?",new String[]{f.sha});
+                    states.put(f,IGNORE);
+                }else{
+                    db.delete("exclusions","sha=?",new String[]{f.sha});
+                    String past=null;
+                    try(Cursor c=db.rawQuery("SELECT status FROM history WHERE sha=?",new String[]{f.sha})){
+                        if(c.moveToFirst())past=c.getString(0);
+                    }
+                    boolean restored=removed.contains(f.sha);
+                    if(restored)db.execSQL("INSERT OR REPLACE INTO restored_deletions VALUES(?,?)",
+                        new Object[]{f.sha,deletionVersions.get(f.sha)});
+                    states.put(f,classify(f,past,false,restored));
+                }
+                changed++;
+            }
+            check();
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        return changed;
+    }
     private void applyExclusion(List<Photo> batch,boolean ignoring){
         if(busy)return;
         setBusy(true);
@@ -822,32 +869,7 @@ public final class SyncActivity extends Activity {
                 snapshot();
                 if(partial)throw new IOException();
                 Map<Photo,String> states=new LinkedHashMap<>();
-                int changed=0;
-                db.beginTransaction();
-                try{
-                    for(Photo f:batch){
-                        check();
-                        if(serverHidden.contains(f.sha)){states.put(f,SERVER_IGNORE);continue;}
-                        if(known.contains(f.sha)){states.put(f,OK);remember(f.sha,OK);continue;}
-                        if(ignoring){
-                            db.execSQL("INSERT OR IGNORE INTO exclusions(sha) VALUES(?)",new Object[]{f.sha});
-                            db.delete("restored_deletions","sha=?",new String[]{f.sha});
-                            states.put(f,IGNORE);
-                        }else{
-                            db.delete("exclusions","sha=?",new String[]{f.sha});
-                            String past=null;
-                            try(Cursor c=db.rawQuery("SELECT status FROM history WHERE sha=?",new String[]{f.sha})){
-                                if(c.moveToFirst())past=c.getString(0);
-                            }
-                            boolean restored=removed.contains(f.sha);
-                            if(restored)db.execSQL("INSERT OR REPLACE INTO restored_deletions VALUES(?,?)",
-                                new Object[]{f.sha,deletionVersions.get(f.sha)});
-                            states.put(f,classify(f,past,false,restored));
-                        }
-                        changed++;
-                    }
-                    db.setTransactionSuccessful();
-                }finally{db.endTransaction();}
+                int changed=writeExclusions(batch,ignoring,states);
                 int count=changed,skipped=batch.size()-changed;
                 post(()->{
                     for(Map.Entry<Photo,String> e:states.entrySet()){
@@ -877,16 +899,38 @@ public final class SyncActivity extends Activity {
             "\nНажмите для обновления · удерживайте для пересчёта хешей.");
         updateActions();
     }
-    private void confirm(){
+    // Exclusions follow content, so copies of selected files must stay protected.
+    private List<Photo> remainingFiles(List<Photo> batch){
+        Set<String> selectedHashes=new HashSet<>();
+        for(Photo f:batch)selectedHashes.add(f.sha);
+        List<Photo> remaining=new ArrayList<>();
+        for(Photo f:entries){
+            if(!f.selected&&uploadable(f)&&!selectedHashes.contains(f.sha))remaining.add(f);
+        }
+        return remaining;
+    }
+    private boolean allConfirmed(List<Photo> batch){
+        if(partial||batch.isEmpty())return false;
+        for(Photo f:batch)if(!known.contains(f.sha)||serverHidden.contains(f.sha))return false;
+        return true;
+    }
+    private void confirm(boolean excludeOthers){
         if(busy||partial||pcState!=PcState.READY)return;
         List<Photo> batch=new ArrayList<>();
         Set<String> targets=new LinkedHashSet<>();
         for(Photo f:visibleFiles)if(f.selected&&uploadable(f)){batch.add(f);targets.add(destination(f.folder));}
         if(batch.isEmpty())return;
+        List<Photo> remaining=excludeOthers?remainingFiles(batch):Collections.emptyList();
+        if(excludeOthers&&remaining.isEmpty()){
+            toast("Других файлов для исключения нет. Используйте «Загрузить».");
+            return;
+        }
+        String note=excludeOthers?"После загрузки исключим из синхронизации ещё "+remaining.size()+
+            " файлов из всех выбранных папок, включая файлы вне текущего фильтра. Они останутся на телефоне.\n\n":"";
         new PhotoDialog(this).setTitle("Загрузить "+batch.size()+" файлов?")
-            .setMessage("Куда загрузить: "+String.join(", ",targets)+"\nПри совпадении имён файлы будут автоматически переименованы."+
+            .setMessage(note+"Куда загрузить: "+String.join(", ",targets)+"\nПри совпадении имён файлы будут автоматически переименованы."+
                 (granted("ACCESS_MEDIA_LOCATION")?"":"\nGPS может быть скрыт Android."))
-            .setPositiveButton("Загрузить",(d,i)->upload(batch)).setNegativeButton("Отмена",null).show();
+            .setPositiveButton(excludeOthers?"Загрузить и исключить":"Загрузить",(d,i)->upload(batch,remaining)).setNegativeButton("Отмена",null).show();
     }
     static String byteSize(long n){
         if(n>=1000000000000L)return String.format(new Locale("ru"),"%.2f ТБ",n/1e12);
@@ -941,6 +985,7 @@ public final class SyncActivity extends Activity {
     private final ShareActivity.UploadEvents events = new ShareActivity.UploadEvents(this);
     private int confirmed, omitted, failed;
     private void endUpload(){
+        stopUpload.setVisibility(View.GONE);
         uploadBar.setVisibility(View.GONE);uploadStats.setVisibility(View.GONE);
         resort();setBusy(false);summary();
     }
@@ -984,11 +1029,13 @@ public final class SyncActivity extends Activity {
             if(!finished&&!closed)try{request(path+"cancel",new JSONObject(),-1);}catch(Exception ignored){}
         }
     }
-    private void upload(List<Photo> batch){
+    private void upload(List<Photo> batch,List<Photo> remaining){
         if(busy||partial||pcState!=PcState.READY)return;
         setBusy(true);
         confirmed=omitted=failed=0;
         events.send("start");
+        stopUpload.setVisibility(View.VISIBLE);
+        sendAndExclude.setVisibility(View.GONE);
         uploadBar.setProgress(0);uploadBar.setVisibility(View.VISIBLE);uploadStats.setVisibility(View.VISIBLE);send.setVisibility(View.GONE);
         uploadStats.setText("");status.setText("Проверяем имена и состояние файлов…");
         worker.execute(()->{
@@ -1050,14 +1097,34 @@ public final class SyncActivity extends Activity {
                 verifier.shutdownNow();
             }
             if(closed)return;
-            int excludedCount=skipped;
+            Map<Photo,String> states=new LinkedHashMap<>();
+            int changed=0;
+            if(failure==null&&skipped==0&&!remaining.isEmpty()){
+                try{
+                    post(()->status.setText("Проверяем загрузку перед исключением остальных файлов…"));
+                    snapshot();
+                    if(!allConfirmed(batch))throw new IOException();
+                    changed=writeExclusions(remaining,true,states);
+                }catch(Exception e){
+                    states.clear();
+                    failure=new Problem("Файлы переданы, но исключения не сохранены. Повторите сверку.");
+                }
+            }
+            int excludedCount=skipped,localCount=changed;
             Exception error=failure;
             post(()->{
                 events.send((error==null?"done:":"stop:")+confirmed+":"+omitted+":"+(error==null?0:Math.max(1,failed)));
+                for(Map.Entry<Photo,String> e:states.entrySet()){
+                    e.getKey().state=e.getValue();
+                    e.getKey().selected=false;
+                }
                 endUpload();
                 if(error!=null){
-                    status.setText("Загрузка остановлена. "+(error instanceof Problem?
-                        error.getMessage():"Проверьте связь и повторите сверку."));
+                    status.setText(error instanceof Problem?error.getMessage():
+                        "Загрузка остановлена. Проверьте связь и повторите сверку.");
+                }else if(!remaining.isEmpty()){
+                    toast(excludedCount==0?"Загрузка завершена. Исключено: "+localCount:
+                        "Часть выбранных файлов пропущена. Остальные не исключены.");
                 }else toast(excludedCount==0?"Загрузка завершена":
                     "Загрузка завершена. Исключено на сервере: "+excludedCount);
             });
@@ -1414,6 +1481,22 @@ public final class SyncActivity extends Activity {
             }else c.drawLine(7,6,25,27,paint);
         }
     }
+    private void confirmStop(){
+        if(closed||stopUpload.getVisibility()!=View.VISIBLE)return;
+        new PhotoDialog(this).setTitle("Остановить загрузку?")
+            .setMessage("Уже загруженные файлы сохранятся.")
+            .setPositiveButton("Остановить",(d,i)->{
+                if(stopUpload.getVisibility()==View.VISIBLE)lock();
+            }).setNegativeButton("Продолжить",null).show();
+    }
+    private void leaveSync(){
+        if(busy&&authenticated&&!closed){
+            if(!moveTaskToBack(true))toast("Чтобы свернуть приложение, нажмите «Домой».");
+            return;
+        }
+        finish();
+    }
+    @Override public void onBackPressed(){leaveSync();}
     @Override protected void onResume(){
         super.onResume();
         if(deadline>0 && SystemClock.elapsedRealtime()>=deadline){lock();return;}

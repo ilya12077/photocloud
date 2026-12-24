@@ -503,7 +503,8 @@ tr.lvl-warning td { color: #b8860b; } tr.lvl-error td, tr.lvl-critical td { colo
   stroke-linejoin:round; stroke-linecap:round; fill:none; }
 #phone-nav button:active, #albums-panel strong { color:var(--accent); }
 body:has(#viewer:not([hidden]), #selbar:not([hidden])) #phone-nav,
-#main:has(#phone-nav:not([hidden])) :is(#phone-settings,#phone-sync) { display:none; }
+/* Android ShareActivity checks up-button.hidden before calling click(). */
+#main:has(#phone-nav:not([hidden])) :is(#phone-settings,#phone-sync,#up-button) { display:none; }
 body:has(#phone-nav:not([hidden])) .toast { bottom:calc(84px + env(safe-area-inset-bottom)); }
 #albums-panel { width:min(440px,92vw); max-height:80dvh; margin:auto; }
 #albums-panel::backdrop { background:#0009; }
