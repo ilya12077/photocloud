@@ -1,4 +1,8 @@
 <resources>
+    <style name="TabMotion">
+        <item name="android:windowEnterAnimation">@anim/pc_tab_enter</item>
+        <item name="android:windowExitAnimation">@anim/pc_tab_exit</item>
+    </style>
     <color name="pc_canvas">#111214</color>
     <color name="pc_surface">#1b1c1f</color>
     <color name="pc_ink">#ecebe8</color>

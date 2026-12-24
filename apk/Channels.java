@@ -159,13 +159,17 @@ final class Channels {
         return root;
     }
 
-    private static void openSync(Activity a,boolean excluded){
+    static void animateTab(Activity a){
+        a.overridePendingTransition(R.anim.pc_tab_enter,R.anim.pc_tab_exit);
+    }
+    static void openSync(Activity a,boolean excluded){
         if(a instanceof SyncActivity){
             if(excluded)((SyncActivity)a).showExclusions();
             return;
         }
         a.startActivityForResult(new Intent(a,SyncActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT).putExtra("excluded",excluded),3);
+        animateTab(a);
     }
 
     static void settings(Activity a,boolean canSync) {
@@ -236,6 +240,7 @@ final class Channels {
             else if(a instanceof SyncActivity)((SyncActivity)a).openGallery(target);
             else ((ShareActivity)a).openGallery(target);
         }));
+        screen.getWindow().setWindowAnimations(R.style.TabMotion);
         screen.show();
         screen.getWindow().setLayout(-1,-1);
     }

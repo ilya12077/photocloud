@@ -322,7 +322,7 @@ public final class ShareActivity extends Activity {
                                 Channels.settings(this,"true".equals(visible));
                         });
                     }
-                    if ("sync".equals(message.getData())) startActivityForResult(new Intent(this, SyncActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),3);
+                    if ("sync".equals(message.getData())) Channels.openSync(this,false);
                 });
             WebViewCompat.addWebMessageListener(web, "PhotoCloudLogin",
                 Collections.singleton("https://photocloud.bestserverever.ru"),

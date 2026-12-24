@@ -49,7 +49,8 @@ public final class SyncActivity extends Activity {
     private final List<Photo> visibleFiles=new ArrayList<>();
     private int filter;
     private Button filterButton, undoClear;
-    private PhotoProgress coverage;
+    private LinearLayout header;
+    private boolean headerHidden;
     private final List<Photo> entries=new ArrayList<>();
     private final Map<String,Photo> covers=new HashMap<>();
     private final Map<String,Integer> albums=new TreeMap<>();
@@ -108,7 +109,12 @@ public final class SyncActivity extends Activity {
         super.onCreate(state);
         LinearLayout panel=new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(16),dp(16),dp(16),dp(8));
+        panel.setPadding(dp(16),0,dp(16),dp(8));
+        header=new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setBackgroundColor(getColor(R.color.pc_canvas));
+        header.setPadding(0,dp(8),0,0);
+        header.setClickable(true);
         TextView title=new TextView(this);
         title.setText("Синхронизация");title.setTextSize(23);title.setTypeface(Typeface.create("sans-serif-medium",0));LinearLayout heading=new LinearLayout(this);
         heading.setGravity(Gravity.CENTER_VERTICAL);
@@ -118,7 +124,7 @@ public final class SyncActivity extends Activity {
         filterButton.setMaxWidth(dp(156));
         heading.addView(filterButton);
         heading.setPadding(0,0,0,dp(8));
-        panel.addView(heading);
+        header.addView(heading);
         LinearLayout tools=new LinearLayout(this);
         tools.setBaselineAligned(false);
         tools.setGravity(Gravity.CENTER_VERTICAL);
@@ -135,25 +141,23 @@ public final class SyncActivity extends Activity {
         exclude.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         tools.addView(exclude,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.MATCH_PARENT,1));
         tools.setPadding(0,0,0,dp(8));
-        panel.addView(tools,new LinearLayout.LayoutParams(-1,ViewGroup.LayoutParams.WRAP_CONTENT));
-        status=new TextView(this);status.setText("Проверяем вход…");status.setBackgroundResource(R.drawable.pc_card);
+        header.addView(tools,new LinearLayout.LayoutParams(-1,ViewGroup.LayoutParams.WRAP_CONTENT));
+        status=new TextView(this);showStatus("Проверяем вход…");status.setBackgroundResource(R.drawable.pc_card);
         status.setTextColor(getColor(R.color.pc_ink));status.setLineSpacing(dp(2),1);
         status.setPadding(dp(14),dp(12),dp(14),dp(12));panel.addView(status);
-        coverage=new PhotoProgress(this);
-        coverage.setMax(1000);
-        coverage.setVisibility(View.GONE);
-        panel.addView(coverage,new LinearLayout.LayoutParams(-1,dp(16)));
         uploadBar=new PhotoProgress(this);
         uploadBar.setMax(1000);uploadBar.setVisibility(View.GONE);
         panel.addView(uploadBar,new LinearLayout.LayoutParams(-1,dp(24)));
         uploadStats=new TextView(this);uploadStats.setVisibility(View.GONE);panel.addView(uploadStats);
-        status.setOnClickListener(v->manualScan(false));
-        status.setOnLongClickListener(v->{
-            if(busy||closed||asking)return false;
+        ImageButton refresh=new ImageButton(this);
+        refresh.setImageResource(R.drawable.pc_refresh);
+        refresh.setBackgroundResource(R.drawable.pc_setting_press);
+        refresh.setContentDescription("Обновить список или пересчитать хеши");
+        refresh.setOnClickListener(v->{
+            if(busy||closed||asking)return;
             new PhotoDialog(this).setTitle("Сверка с архивом")
                 .setItems(new String[]{"Обновить список","Пересчитать все хеши"},
                     (dialog,index)->manualScan(index==1)).show();
-            return true;
         });
         LinearLayout selectionBar=new LinearLayout(this);
         selectionBar.setBaselineAligned(false);
@@ -161,11 +165,13 @@ public final class SyncActivity extends Activity {
         selectAll=button("Выделить все",v->toggleAll());
         selectionBar.addView(selectAll);
         selectionBar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+        selectionBar.addView(refresh,dp(48),dp(48));
+        selectionBar.addView(new View(this),dp(8),1);
         mode=new ViewMode();
         mode.setOnClickListener(v->switchMode(!gridMode,true));
         selectionBar.addView(mode,dp(48),dp(48));
-        selectionBar.setPadding(0,dp(8),0,dp(8));
-        panel.addView(selectionBar);
+        selectionBar.setPadding(0,0,0,dp(8));
+        header.addView(selectionBar);
         SelectionSurface content=new SelectionSurface();selectionSurface=content;
         list=new ListView(this);list.setAdapter(rows);list.setDivider(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));list.setDividerHeight(dp(7));
         content.addView(list,new FrameLayout.LayoutParams(-1,-1));
@@ -175,7 +181,23 @@ public final class SyncActivity extends Activity {
         grid.setHorizontalSpacing(dp(8));grid.setVerticalSpacing(dp(9));
         grid.setAdapter(mediaTiles);
         content.addView(grid,new FrameLayout.LayoutParams(-1,-1));
-        panel.addView(content,new LinearLayout.LayoutParams(-1,0,1));
+        // The inset stays constant during scrolling. Only the overlay moves.
+        FrameLayout viewport=new FrameLayout(this);
+        viewport.addView(content,-1,-1);
+        viewport.addView(header,-1,-2);
+        panel.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));
+        for(AbsListView view:new AbsListView[]{grid,list}){
+            view.setClipToPadding(false);
+            view.setOnScrollListener(new HeaderScroll());
+        }
+        header.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            int h=b-t;
+            if(h==list.getPaddingTop())return;
+            list.setPadding(0,h,0,0);
+            grid.setPadding(0,h,0,0);
+            header.animate().cancel();
+            header.setTranslationY(headerHidden?-h:0);
+        });
         switchMode(getPreferences(MODE_PRIVATE).getBoolean("grid",false),false);
         undoClear=button("Отменить снятие выделения",v->{});
         undoClear.setVisibility(View.GONE);
@@ -271,7 +293,7 @@ public final class SyncActivity extends Activity {
     }
     private void noMediaAccess(){
         albums.clear();covers.clear();entries.clear();setBusy(false);
-        status.setText("Нет доступа к фото и видео. Настройки папок сохранены.");
+        showStatus("Нет доступа к фото и видео. Настройки папок сохранены.");
     }
     private void manualScan(boolean force){
         if(busy||closed||asking)return;
@@ -295,7 +317,6 @@ public final class SyncActivity extends Activity {
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
     private void setBusy(boolean b){
         cancelUndo();
-        if(b||entries.isEmpty())coverage.setVisibility(View.GONE);
         busy=b;filterButton.setEnabled(!b);folders.setEnabled(!b);send.setEnabled(false);
         refreshViews();updateActions();
         if(!b)schedulePcPoll(0);
@@ -475,7 +496,7 @@ public final class SyncActivity extends Activity {
     private void startScan(boolean force){
         if(busy||closed)return;
         setBusy(true);entries.clear();refreshViews();updateActions();
-        status.setText("Сверяем с архивом…");
+        showStatus("Сверяем с архивом…");
         worker.execute(()->{
             try{
                 PcState ready=readPcState();
@@ -488,7 +509,7 @@ public final class SyncActivity extends Activity {
                     entries.addAll(result);setBusy(false);summary();
                     if(!albums.isEmpty()&&!prefs.contains("folders"))pick();
                 });
-            }catch(Exception e){post(()->{setBusy(false);status.setText("Сверка недоступна. Проверьте связь, доступ к медиа и версию сервера. Удерживайте этот текст для повтора.");});}
+            }catch(Exception e){post(()->{setBusy(false);showStatus("Сверка недоступна. Проверьте связь, доступ к медиа и версию сервера.");});}
         });
     }
 
@@ -591,7 +612,7 @@ public final class SyncActivity extends Activity {
                     long now=SystemClock.elapsedRealtime();
                     if(now>=nextUpdate){
                         int done=end-pending;
-                        post(()->status.setText("Проверено "+done+" из "+files.size()));
+                        post(()->showStatus("Проверено "+done+" из "+files.size()));
                         nextUpdate=now+500;
                     }
                     Future<Void> completed=jobs.poll(500,TimeUnit.MILLISECONDS);
@@ -735,7 +756,40 @@ public final class SyncActivity extends Activity {
         for(Photo f:entries)if(filter==0||filter==category(f))visibleFiles.add(f);
         rows.notifyDataSetChanged();mediaTiles.notifyDataSetChanged();
     }
+    private void hideHeader(boolean hide){
+        if(headerHidden==hide)return;
+        headerHidden=hide;
+        header.animate().translationY(hide?-header.getHeight():0).setDuration(190)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+    }
+    private final class HeaderScroll implements AbsListView.OnScrollListener {
+        private int first=-1,top,distance;
+        private boolean scrolling;
+        @Override public void onScrollStateChanged(AbsListView view,int state){
+            scrolling=state!=SCROLL_STATE_IDLE;
+            if(!scrolling)distance=0;
+        }
+        @Override public void onScroll(AbsListView view,int pos,int count,int total){
+            if(view!=selectionSurface.active())return;
+            View child=view.getChildAt(0);
+            int y=child==null?0:child.getTop();
+            int delta=pos==first?top-y:Integer.compare(pos,first)*dp(12);
+            first=pos;top=y;
+            if(child==null||(pos==0&&y>=view.getPaddingTop())){
+                hideHeader(false);
+                distance=0;
+                return;
+            }
+            if(!scrolling||selectionSurface.dragging||delta==0)return;
+            if((distance>0)!=(delta>0))distance=0;
+            distance+=delta;
+            if(distance<=-dp(10))hideHeader(false);
+            // Do not uncover the empty top inset on short lists.
+            if(distance>=dp(10)&&(pos>0||y<=0))hideHeader(true);
+        }
+    }
     private void switchMode(boolean showGrid,boolean save){
+        hideHeader(false);
         int first=(gridMode?grid:list).getFirstVisiblePosition();
         gridMode=showGrid;
         list.setVisibility(showGrid?View.GONE:View.VISIBLE);
@@ -883,21 +937,19 @@ public final class SyncActivity extends Activity {
             }catch(Exception e){post(()->{setBusy(false);summary();toast("Не удалось изменить исключения. Проверьте связь и повторите сверку.");});}
         });
     }
+    private void showStatus(String message){
+        status.setText(message);
+        status.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);
+    }
     private void summary(){
-        int done=0,errors=0;
-        for(Photo f:entries){
-            if(OK.equals(f.state))done++;
-            if(ERROR.equals(f.state))errors++;
-        }
-        coverage.setVisibility(entries.isEmpty()||busy?View.GONE:View.VISIBLE);
-        coverage.setProgress(entries.isEmpty()?0:(int)(1000L*done/entries.size()));
+        int errors=0;
+        for(Photo f:entries)if(ERROR.equals(f.state))errors++;
         boolean limited=!fullMedia();
-        status.setText((limited?"Доступна только часть медиатеки.\n":"")+
-            (!granted("ACCESS_MEDIA_LOCATION")?"Android может скрыть GPS.\n":"")+
+        showStatus(((limited?"Доступна только часть медиатеки.\n":"")+
             (partial?"Индекс неполный. Повторите сверку позже.\n":"")+
-            (entries.isEmpty()?(limited?"Проверьте доступ к выбранным папкам.":"Выберите папки с фото и видео."):(done*100L/entries.size())+"% · Загружено "+done+" из "+entries.size()+
-            (errors>0?" · Ошибок "+errors:"")+(visibleFiles.isEmpty()?"\nНет файлов в этом разделе":""))+
-            "\nНажмите для обновления · удерживайте для пересчёта хешей.");
+            (errors>0?"Ошибок: "+errors+"\n":"")+
+            (entries.isEmpty()?(limited?"Проверьте доступ к выбранным папкам.":"Выберите папки с фото и видео."):
+            (visibleFiles.isEmpty()?"Нет файлов в этом разделе":""))).trim());
         updateActions();
     }
     // Exclusions follow content, so copies of selected files must stay protected.
@@ -910,22 +962,26 @@ public final class SyncActivity extends Activity {
         }
         return remaining;
     }
+    static String fileCount(int n){
+        int last=n%10;
+        return n+" "+(n%100>=11&&n%100<=14?"файлов":last==1?"файл":last>=2&&last<=4?"файла":"файлов");
+    }
     private void confirm(boolean excludeOthers){
         if(busy||partial||pcState!=PcState.READY)return;
         List<Photo> batch=new ArrayList<>();
-        Set<String> targets=new LinkedHashSet<>();
-        for(Photo f:visibleFiles)if(f.selected&&uploadable(f)){batch.add(f);targets.add(destination(f.folder));}
+        for(Photo f:visibleFiles)if(f.selected&&uploadable(f))batch.add(f);
         if(batch.isEmpty())return;
         List<Photo> remaining=excludeOthers?remainingFiles(batch):Collections.emptyList();
         if(excludeOthers&&remaining.isEmpty()){
             toast("Других файлов для исключения нет. Используйте «Загрузить».");
             return;
         }
-        String note=excludeOthers?"Сначала исключим из синхронизации ещё "+remaining.size()+
-            " файлов из всех выбранных папок, включая файлы вне текущего фильтра. Файлы останутся на телефоне. Исключения сохранятся, даже если загрузка прервётся.\n\n":"";
-        new PhotoDialog(this).setTitle("Загрузить "+batch.size()+" файлов?")
-            .setMessage(note+"Куда загрузить: "+String.join(", ",targets)+"\nПри совпадении имён файлы будут автоматически переименованы."+
-                (granted("ACCESS_MEDIA_LOCATION")?"":"\nGPS может быть скрыт Android."))
+        PhotoDialog dialog=new PhotoDialog(this).setTitle("Загрузить "+fileCount(batch.size())+"?");
+        String note=excludeOthers?"Сначала исключим "+fileCount(remaining.size())+
+            ", включая скрытые фильтром. На телефоне всё останется.":"";
+        if(!granted("ACCESS_MEDIA_LOCATION"))note+="\nAndroid может скрыть GPS.";
+        if(!note.isEmpty())dialog.setMessage(note.trim());
+        dialog
             .setPositiveButton(excludeOthers?"Исключить и загрузить":"Загрузить",(d,i)->upload(batch,remaining)).setNegativeButton("Отмена",null).show();
     }
     static String byteSize(long n){
@@ -966,7 +1022,7 @@ public final class SyncActivity extends Activity {
             String event=(checking?"verify:":"send:")+pct/10+":"+ordinal+":"+count+":"+sent+":"+total+":"+Math.round(speed);
             post(()->{
                 events.send(event);
-                uploadBar.setProgress(pct);uploadStats.setText(stats);status.setText(caption);});
+                uploadBar.setProgress(pct);uploadStats.setText(stats);showStatus(caption);});
         }
         void skip(long bytes){total=Math.max(completed,total-bytes);}
         void complete(long bytes){completed+=bytes;}
@@ -1036,7 +1092,7 @@ public final class SyncActivity extends Activity {
                 f.selected=false;
             }
             resort();
-            status.setText("Исключено: "+count+". Проверяем подключение к ПК…");
+            showStatus("Исключено: "+count+". Проверяем подключение к ПК…");
         });
         return count;
     }
@@ -1049,7 +1105,7 @@ public final class SyncActivity extends Activity {
         sendAndExclude.setVisibility(View.GONE);
         uploadBar.setProgress(0);uploadBar.setVisibility(View.VISIBLE);uploadStats.setVisibility(View.VISIBLE);send.setVisibility(View.GONE);
         uploadStats.setText("");
-        status.setText(remaining.isEmpty()?"Проверяем имена и состояние файлов…":"Сохраняем исключения…");
+        showStatus(remaining.isEmpty()?"Проверяем имена и состояние файлов…":"Сохраняем исключения…");
         worker.execute(()->{
             // Commit the confirmed selection locally before any network request.
             int localCount;
@@ -1059,7 +1115,7 @@ public final class SyncActivity extends Activity {
                 post(()->{
                     events.send("stop:0:0:1");
                     endUpload();
-                    status.setText("Не удалось сохранить исключения. Загрузка не начата.");
+                    showStatus("Не удалось сохранить исключения. Загрузка не начата.");
                 });
                 return;
             }
@@ -1073,7 +1129,7 @@ public final class SyncActivity extends Activity {
             try{
                 PcState ready=readPcState();
                 if(ready!=PcState.READY){
-                    post(()->{pcState=ready;events.send("stop:0:0:0");endUpload();status.setText(saved+pcLabel(ready)+". Загрузка не начата.");});
+                    post(()->{pcState=ready;events.send("stop:0:0:0");endUpload();showStatus(saved+pcLabel(ready)+". Загрузка не начата.");});
                     return;
                 }
                 progress.render(0,"подготовка партии",false,true);
@@ -1129,7 +1185,7 @@ public final class SyncActivity extends Activity {
                 events.send((error==null?"done:":"stop:")+confirmed+":"+omitted+":"+(error==null?0:Math.max(1,failed)));
                 endUpload();
                 if(error!=null){
-                    status.setText(saved+(error instanceof Problem?error.getMessage():
+                    showStatus(saved+(error instanceof Problem?error.getMessage():
                         "Загрузка остановлена. Проверьте связь и повторите сверку."));
                 }else toast(saved+(excludedCount==0?"Загрузка завершена":
                     "Загрузка завершена. Исключено на сервере: "+excludedCount));
@@ -1301,7 +1357,7 @@ public final class SyncActivity extends Activity {
         AbsListView active(){return gridMode?grid:list;}
         View hit(float x,float y,boolean inner){
             AbsListView a=active();
-            if(a==null||x<0||x>=getWidth()||y<0||y>=getHeight())return null;
+            if(a==null||x<0||x>=getWidth()||y<header.getBottom()+header.getTranslationY()||y>=getHeight())return null;
             for(int i=0;i<a.getChildCount();i++){
                 View v=a.getChildAt(i);
                 float left=v.getLeft()+a.getLeft(),top=v.getTop()+a.getTop();
@@ -1356,7 +1412,8 @@ public final class SyncActivity extends Activity {
         void autoScroll(){
             if(!dragging)return;
             int zone=dp(70),dy=0;
-            if(lastY<zone)dy=-(int)Math.ceil((zone-lastY)/4);
+            float upper=header.getBottom()+header.getTranslationY()+zone;
+            if(lastY<upper)dy=-(int)Math.ceil((upper-lastY)/4);
             else if(lastY>getHeight()-zone)dy=(int)Math.ceil((lastY-getHeight()+zone)/4);
             dy=Math.max(-dp(24),Math.min(dp(24),dy));
             AbsListView a=active();
@@ -1526,6 +1583,7 @@ public final class SyncActivity extends Activity {
             .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
             .setAction(target==Channels.Tab.ALBUMS?ShareActivity.ALBUMS:ShareActivity.GALLERY);
         startActivity(gallery);
+        Channels.animateTab(this);
     }
     private void leaveSync(){
         if(busy&&authenticated&&!closed){
