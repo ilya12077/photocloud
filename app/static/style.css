@@ -578,3 +578,10 @@ body:has(#phone-nav:not([hidden])) .toast { bottom:calc(84px + env(safe-area-ins
 @media (prefers-reduced-motion:reduce) {
   .tile img { transition:none; }
 }
+
+#mark-panel { width:min(420px,92vw); margin:auto; }
+#mark-panel::backdrop { background:#0009; }
+#mark-count { color:var(--dim); }
+#mark-panel form { flex-direction:column; }
+#mark-panel button { min-height:48px; border-radius:14px; background:var(--tile); }
+#mark-panel button[value="mark"] { background:var(--err); border-color:var(--err); color:var(--accent-fg); font-weight:600; }

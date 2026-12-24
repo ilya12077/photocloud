@@ -79,6 +79,7 @@ async function showLogin(msg) {
   $('up-selected').replaceChildren();
   $('up-pending').replaceChildren();
   $('up-history').open = false;
+  $('mark-panel').close('cancel');
   $('albums-panel').close(); $('album-links').replaceChildren();
   stopPoll(); closeViewer(true); $('pk-offer').hidden = true; PK.auto = false;
   $('main').hidden = true; $('login').hidden = false;
@@ -1176,17 +1177,19 @@ $('nav-home').onclick = () => {
   window.scrollTo(0, 0);
 };
 // WebView sends both backdrop and inner padding clicks to the dialog itself.
-function onAlbumBackdrop(e) {
+function onDialogBackdrop(e) {
   if (e.target !== e.currentTarget) return false;
   const r = e.currentTarget.getBoundingClientRect();
   return e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom;
 }
-let albumBackdropDown = false;
-$('albums-panel').addEventListener('pointerdown', e => { albumBackdropDown = onAlbumBackdrop(e); });
-$('albums-panel').addEventListener('click', e => {
-  if (albumBackdropDown && onAlbumBackdrop(e)) e.currentTarget.close();
-  albumBackdropDown = false;
-});
+for (const panel of [$('albums-panel'), $('mark-panel')]) {
+  let backdropDown = false;
+  panel.addEventListener('pointerdown', e => { backdropDown = onDialogBackdrop(e); });
+  panel.addEventListener('click', e => {
+    if (backdropDown && onDialogBackdrop(e)) panel.close();
+    backdropDown = false;
+  });
+}
 $('nav-albums').onclick = () => {
   const panel = $('albums-panel'), links = $('album-links');
   links.replaceChildren();
@@ -2118,10 +2121,20 @@ function paintMarks() {
     if (on && !b) t.append(markBadge()); else if (!on && b) b.remove();
   }
 }
+function confirmMarkDelete(n) {
+  const panel = $('mark-panel');
+  if (panel.open) return false;
+  $('mark-count').textContent = 'Выбрано файлов: ' + n;
+  panel.returnValue = '';
+  panel.showModal();
+  return new Promise(resolve => {
+    panel.addEventListener('close', () => resolve(panel.returnValue === 'mark'), { once: true });
+  });
+}
 async function selMarkDelete(on) {
   const ids = selIds(); if (!ids.length) return;
   const n = ids.length.toLocaleString('ru');
-  if (on && !confirm(`Пометить выбранные файлы (${n}) на окончательное удаление?\n\nОни исчезнут из основной ленты. Для физического удаления потребуется подтверждение в клиенте ПК.`)) return;
+  if (on && !(await confirmMarkDelete(n))) return;
   const btn = on ? $('sel-del') : $('sel-undel'); btn.disabled = true;
   try {
     const pending = ids.filter(isPendingId), archived = ids.filter(id => !isPendingId(id));
@@ -2388,7 +2401,7 @@ function setCols(n, anchor) {
   draw(true, tiles); updateScrub();
 }
 
-const gridActive = () => !$('main').hidden && $('viewer').hidden && $('up-modal').hidden && !$('albums-panel').open;
+const gridActive = () => !$('main').hidden && $('viewer').hidden && $('up-modal').hidden && !$('albums-panel').open && !$('mark-panel').open;
 const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
 
 document.addEventListener('touchstart', (e) => {
