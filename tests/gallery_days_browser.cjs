@@ -22,6 +22,7 @@ const assert=require('node:assert/strict');
  assert.equal(snapshot.status(),200,await snapshot.text());
  assert((await snapshot.json()).extensions.includes('.jpg'));
  assert(await page.locator('#phone-nav').isHidden());
+ assert(await page.locator('#up-button').isVisible());
  assert(await page.locator('#folders .folder[title="Camera"]').isVisible());
  const phone=await browser.newPage({storageState:await page.context().storageState()});
  phone.on('pageerror',e=>errors.push(String(e)));
@@ -29,6 +30,15 @@ const assert=require('node:assert/strict');
  await phone.addInitScript(()=>{window.PhotoCloudApp={postMessage:s=>window.syncAction=s};});
  await phone.goto(base);
  await phone.waitForFunction(()=>st.list.length===78);
+ // The Android share bridge requires a programmatic click after admin login.
+ assert(await phone.locator('#up-button').isHidden());
+ await phone.evaluate(()=>{
+   const button=document.getElementById('up-button');
+   if (!button.hidden && !document.getElementById('main').hidden) button.click();
+ });
+ await phone.locator('#up-modal').waitFor();
+ await phone.locator('#up-close').click();
+ assert(await phone.locator('#up-modal').isHidden());
  // A single pinch can deliver many moves, including reversals, over empty grid space.
  const pinchSteps=await phone.evaluate(()=>{
    const initial=Z.cols;
@@ -72,8 +82,9 @@ const assert=require('node:assert/strict');
  assert(await phone.locator('#banner-btn').isEnabled());
  for(const width of [320,360,390,430]){
    await phone.setViewportSize({width,height:740});
+   assert(await phone.locator('#up-button').isHidden());
    assert(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth &&
-     [...document.querySelectorAll('#phone-nav button,.tools .icon')].every(b=>{
+     [...document.querySelectorAll('#phone-nav button,.tools .icon:not(#up-button)')].every(b=>{
        const r=b.getBoundingClientRect();
        return r.width>=48 && r.height>=48 && r.right<=innerWidth;
      })), 'Mobile controls overflow at '+width);
