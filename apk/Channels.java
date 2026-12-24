@@ -48,49 +48,65 @@ final class Channels {
     private static void toast(Activity a,String msg) {
         if(!a.isDestroyed() && !a.isFinishing()) Toast.makeText(a,msg,Toast.LENGTH_LONG).show();
     }
-    private enum Label { TITLE, SECTION, VERSION }
-
-    private static void label(LinearLayout body,String text,Label kind){
-        android.content.Context context=body.getContext();
-        int pad=Math.round(16*context.getResources().getDisplayMetrics().density);
-        TextView row=new TextView(context);
-        row.setText(text);
-        row.setPadding(pad,0,pad,0);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
-        if(kind==Label.VERSION){
-            row.setTextSize(14);
-            row.setTextColor(context.getColor(R.color.pc_muted));
-            lp.bottomMargin=pad;
-        }else{
-            boolean title=kind==Label.TITLE;
-            row.setTextSize(title?26:16);
-            row.setTextColor(context.getColor(title?R.color.pc_ink:R.color.pc_accent));
-            row.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
-            row.setAccessibilityHeading(true);
-            lp.topMargin=title?pad/2:pad;
-            lp.bottomMargin=pad/2;
-        }
-        body.addView(row,lp);
+    private static int dp(View v,int size){
+        return Math.round(size*v.getResources().getDisplayMetrics().density);
     }
 
-    private static void setting(LinearLayout body,String text,View.OnClickListener action){
+    private static LinearLayout section(LinearLayout body,String title){
         android.content.Context context=body.getContext();
-        int pad=Math.round(16*context.getResources().getDisplayMetrics().density);
+        TextView heading=new TextView(context);
+        heading.setText(title);
+        heading.setTextSize(15);
+        heading.setTextColor(context.getColor(R.color.pc_accent));
+        heading.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));
+        heading.setAccessibilityHeading(true);
+        heading.setPadding(dp(body,16),dp(body,20),dp(body,16),dp(body,8));
+        body.addView(heading);
+
+        LinearLayout group=new LinearLayout(context);
+        group.setOrientation(LinearLayout.VERTICAL);
+        group.setBackgroundResource(R.drawable.pc_card);
+        group.setClipToOutline(true);
+        body.addView(group,-1,-2);
+        return group;
+    }
+
+    private static void setting(LinearLayout group,int icon,String text,View.OnClickListener action){
+        android.content.Context context=group.getContext();
+        int pad=dp(group,16);
+        if(group.getChildCount()>0){
+            View line=new View(context);
+            line.setBackgroundResource(R.color.pc_line);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(group,1));
+            lp.setMarginStart(dp(group,50));
+            lp.setMarginEnd(pad);
+            group.addView(line,lp);
+        }
         Button row=new Button(context);
-        row.setText(text);
         row.setAllCaps(false);
+        row.setSingleLine(false);
         row.setTextSize(16);
         row.setTextColor(context.getColor(R.color.pc_ink));
-        row.setPadding(pad,pad/2,pad,pad/2);
-        row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-        row.setMinHeight(pad*3);
+        int split=text.indexOf('\n');
+        if(split>=0){
+            android.text.SpannableString value=new android.text.SpannableString(text);
+            int flags=android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
+            value.setSpan(new android.text.style.ForegroundColorSpan(context.getColor(R.color.pc_muted)),split+1,text.length(),flags);
+            value.setSpan(new android.text.style.RelativeSizeSpan(0.875f),split+1,text.length(),flags);
+            row.setText(value);
+        }else row.setText(text);
         row.setBackgroundTintList(null);
-        row.setBackgroundResource(R.drawable.pc_secondary);
+        row.setBackgroundResource(R.drawable.pc_setting_press);
+        row.setCompoundDrawablesRelativeWithIntrinsicBounds(icon,0,0,0);
+        row.setCompoundDrawablePadding(dp(group,12));
+        row.setCompoundDrawableTintList(context.getColorStateList(R.color.pc_muted));
+        row.setPadding(pad,dp(group,12),pad,dp(group,12));
+        row.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        row.setMinHeight(dp(group,56));
         row.setOnClickListener(action);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
-        lp.bottomMargin=pad/2;
-        body.addView(row,lp);
+        group.addView(row,-1,-2);
     }
+
     static void settings(Activity a) {
         Dialog screen=new Dialog(a,R.style.PhotoCloud);
         ScrollView scroll=new ScrollView(a);
@@ -107,34 +123,55 @@ final class Channels {
         String version="—";
         try { version=a.getPackageManager().getPackageInfo(a.getPackageName(),0).versionName; }
         catch(android.content.pm.PackageManager.NameNotFoundException ignored){}
-        label(body,"Настройки",Label.TITLE);
-        label(body,"Синхронизация",Label.SECTION);
-        setting(body,"Папки и синхронизация",v->{
+        LinearLayout header=new LinearLayout(a);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageButton back=new ImageButton(a);
+        back.setImageResource(R.drawable.pc_back);
+        back.setContentDescription("Назад");
+        back.setBackgroundResource(R.drawable.pc_setting_press);
+        back.setOnClickListener(v->screen.dismiss());
+        header.addView(back,dp(body,48),dp(body,48));
+        TextView title=new TextView(a);
+        title.setText("Настройки");
+        title.setTextSize(26);
+        title.setAccessibilityHeading(true);
+        title.setTextColor(a.getColor(R.color.pc_ink));
+        title.setPadding(pad/2,0,0,0);
+        header.addView(title);
+        body.addView(header,-1,-2);
+
+        LinearLayout group=section(body,"Синхронизация");
+        setting(group,R.drawable.pc_folder,"Папки и синхронизация",v->{
             screen.dismiss();
             a.startActivityForResult(new Intent(a,SyncActivity.class),3);
         });
-        setting(body,"Исключённые файлы",v->{
+        setting(group,R.drawable.pc_remove,"Исключённые файлы",v->{
             screen.dismiss();
             a.startActivityForResult(new Intent(a,SyncActivity.class).putExtra("excluded",true),3);
         });
-        label(body,"Обновления",Label.SECTION);
-        setting(body,"Канал · "+label(selected(a)),v->{screen.dismiss();choose(a);});
-        setting(body,"Проверить обновления",v->{screen.dismiss();check(a,true);});
-        label(body,"О приложении",Label.SECTION);
-        label(body,"Версия "+version,Label.VERSION);
-        setting(body,"Разрешения Android",v->{
+        group=section(body,"Обновления");
+        setting(group,R.drawable.pc_branch,"Канал обновлений\n"+label(selected(a)),v->{screen.dismiss();choose(a);});
+        setting(group,R.drawable.pc_refresh,"Проверить обновления",v->{screen.dismiss();check(a,true);});
+        group=section(body,"О приложении");
+        setting(group,R.drawable.pc_permissions,"Разрешения Android",v->{
             try {a.startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 android.net.Uri.parse("package:"+a.getPackageName())));}
             catch(android.content.ActivityNotFoundException e){toast(a,"Откройте настройки приложения в Android");}
         });
-        setting(body,"Конфиденциальность",v->new PhotoDialog(a).setTitle("Доступ к файлам")
+        setting(group,R.drawable.pc_lock,"Конфиденциальность",v->new PhotoDialog(a).setTitle("Доступ к файлам")
             .setMessage("Приложение читает доступные фото и видео в выбранных папках. Для сверки оно использует хеши файлов. Загрузка начинается после подтверждения. Статусы сохраняются на телефоне после выхода из аккаунта.")
             .setPositiveButton("Закрыть",null).show());
-        setting(body,"PhotoCloud на GitHub",v->{
+        setting(group,R.drawable.pc_code,"PhotoCloud на GitHub",v->{
             try {a.startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://github.com/ilya12077/photocloud")));}
             catch(android.content.ActivityNotFoundException e){toast(a,"Не удалось открыть браузер");}
         });
-        setting(body,"Назад",v->screen.dismiss());
+        TextView footer=new TextView(a);
+        footer.setText("PhotoCloud · версия "+version);
+        footer.setTextSize(14);
+        footer.setTextColor(a.getColor(R.color.pc_muted));
+        footer.setPadding(pad,pad,pad,pad);
+        footer.setGravity(Gravity.CENTER);
+        body.addView(footer,-1,-2);
         screen.setContentView(scroll);
         screen.show();
         screen.getWindow().setLayout(-1,-1);
