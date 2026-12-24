@@ -1175,6 +1175,18 @@ $('nav-home').onclick = () => {
   go('');
   window.scrollTo(0, 0);
 };
+// WebView sends both backdrop and inner padding clicks to the dialog itself.
+function onAlbumBackdrop(e) {
+  if (e.target !== e.currentTarget) return false;
+  const r = e.currentTarget.getBoundingClientRect();
+  return e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom;
+}
+let albumBackdropDown = false;
+$('albums-panel').addEventListener('pointerdown', e => { albumBackdropDown = onAlbumBackdrop(e); });
+$('albums-panel').addEventListener('click', e => {
+  if (albumBackdropDown && onAlbumBackdrop(e)) e.currentTarget.close();
+  albumBackdropDown = false;
+});
 $('nav-albums').onclick = () => {
   const panel = $('albums-panel'), links = $('album-links');
   links.replaceChildren();
