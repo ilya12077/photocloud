@@ -107,14 +107,70 @@ final class Channels {
         group.addView(row,-1,-2);
     }
 
-    static void settings(Activity a) {
+    enum Tab { HOME, ALBUMS, SYNC, SETTINGS }
+
+    private static void tab(LinearLayout bar,Tab tab,String text,int icon,Tab current,
+                            java.util.function.Consumer<Tab> navigate){
+        Button b=new Button(bar.getContext());
+        b.setBackgroundTintList(null);
+        b.setBackgroundResource(R.drawable.pc_setting_press);
+        b.setAllCaps(false);
+        b.setSingleLine(false);
+        b.setTextSize(11);
+        b.setText(text);
+        b.setGravity(Gravity.CENTER);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(dp(bar,56));
+        b.setPadding(dp(bar,2),dp(bar,7),dp(bar,2),dp(bar,7));
+        b.setSelected(current==tab);
+        int color=current==tab?R.color.pc_accent:R.color.pc_ink;
+        b.setTextColor(bar.getContext().getColor(color));
+        b.setCompoundDrawablesRelativeWithIntrinsicBounds(0,icon,0,0);
+        b.setCompoundDrawablePadding(dp(bar,4));
+        b.setCompoundDrawableTintList(bar.getContext().getColorStateList(color));
+        if(current!=tab)b.setOnClickListener(v->navigate.accept(tab));
+        else b.setClickable(false);
+        bar.addView(b,new LinearLayout.LayoutParams(0,-1,tab==Tab.SYNC?1.55f:tab==Tab.SETTINGS?1.2f:1f));
+    }
+
+    static View withNavigation(Activity a,View content,Tab current,boolean canSync,
+                               java.util.function.Consumer<Tab> navigate){
+        LinearLayout root=new LinearLayout(a);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundResource(R.color.pc_canvas);
+        root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
+        View line=new View(a);
+        line.setBackgroundResource(R.color.pc_line);
+        root.addView(line,-1,dp(root,1));
+        LinearLayout bar=new LinearLayout(a);
+        bar.setBaselineAligned(false);
+        bar.setBackgroundResource(R.color.pc_surface);
+        tab(bar,Tab.HOME,"Галерея",R.drawable.pc_nav_home,current,navigate);
+        tab(bar,Tab.ALBUMS,"Альбомы",R.drawable.pc_nav_albums,current,navigate);
+        if(canSync)tab(bar,Tab.SYNC,"Синхронизация",R.drawable.pc_nav_sync,current,navigate);
+        tab(bar,Tab.SETTINGS,"Настройки",R.drawable.pc_nav_settings,current,navigate);
+        root.addView(bar,-1,-2);
+        root.setOnApplyWindowInsetsListener((v,i)->{
+            v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),0);
+            bar.setPadding(0,0,0,i.getSystemWindowInsetBottom());
+            return i;
+        });
+        return root;
+    }
+
+    private static void openSync(Activity a,boolean excluded){
+        if(a instanceof SyncActivity){
+            if(excluded)((SyncActivity)a).showExclusions();
+            return;
+        }
+        a.startActivityForResult(new Intent(a,SyncActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT).putExtra("excluded",excluded),3);
+    }
+
+    static void settings(Activity a,boolean canSync) {
         Dialog screen=new Dialog(a,R.style.PhotoCloud);
         ScrollView scroll=new ScrollView(a);
-        scroll.setOnApplyWindowInsetsListener((view,insets)->{
-            view.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),
-                insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
-            return insets;
-        });
         LinearLayout body=new LinearLayout(a);
         body.setOrientation(LinearLayout.VERTICAL);
         int pad=Math.round(16*a.getResources().getDisplayMetrics().density);
@@ -140,16 +196,18 @@ final class Channels {
         header.addView(title);
         body.addView(header,-1,-2);
 
-        LinearLayout group=section(body,"Синхронизация");
-        setting(group,R.drawable.pc_folder,"Папки и синхронизация",v->{
-            screen.dismiss();
-            a.startActivityForResult(new Intent(a,SyncActivity.class),3);
-        });
-        setting(group,R.drawable.pc_remove,"Исключённые файлы",v->{
-            screen.dismiss();
-            a.startActivityForResult(new Intent(a,SyncActivity.class).putExtra("excluded",true),3);
-        });
-        group=section(body,"Обновления");
+        if(canSync){
+            LinearLayout sync=section(body,"Синхронизация");
+            setting(sync,R.drawable.pc_folder,"Папки и синхронизация",v->{
+                screen.dismiss();
+                openSync(a,false);
+            });
+            setting(sync,R.drawable.pc_remove,"Исключённые файлы",v->{
+                screen.dismiss();
+                openSync(a,true);
+            });
+        }
+        LinearLayout group=section(body,"Обновления");
         setting(group,R.drawable.pc_branch,"Канал обновлений\n"+label(selected(a)),v->{screen.dismiss();choose(a);});
         setting(group,R.drawable.pc_refresh,"Проверить обновления",v->{screen.dismiss();check(a,true);});
         group=section(body,"О приложении");
@@ -172,7 +230,12 @@ final class Channels {
         footer.setPadding(pad,pad,pad,pad);
         footer.setGravity(Gravity.CENTER);
         body.addView(footer,-1,-2);
-        screen.setContentView(scroll);
+        screen.setContentView(withNavigation(a,scroll,Tab.SETTINGS,canSync,target->{
+            screen.dismiss();
+            if(target==Tab.SYNC)openSync(a,false);
+            else if(a instanceof SyncActivity)((SyncActivity)a).openGallery(target);
+            else ((ShareActivity)a).openGallery(target);
+        }));
         screen.show();
         screen.getWindow().setLayout(-1,-1);
     }

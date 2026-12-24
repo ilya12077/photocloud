@@ -108,11 +108,7 @@ public final class SyncActivity extends Activity {
         super.onCreate(state);
         LinearLayout panel=new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setOnApplyWindowInsetsListener((v,i)->{
-            v.setPadding(dp(16)+i.getSystemWindowInsetLeft(),dp(16)+i.getSystemWindowInsetTop(),
-                dp(16)+i.getSystemWindowInsetRight(),dp(8)+i.getSystemWindowInsetBottom());
-            return i;
-        });
+        panel.setPadding(dp(16),dp(16),dp(16),dp(8));
         TextView title=new TextView(this);
         title.setText("Синхронизация");title.setTextSize(23);title.setTypeface(Typeface.create("sans-serif-medium",0));LinearLayout heading=new LinearLayout(this);
         heading.setGravity(Gravity.CENTER_VERTICAL);
@@ -196,11 +192,16 @@ public final class SyncActivity extends Activity {
         stopUpload=button("Остановить загрузку",v->confirmStop());
         stopUpload.setVisibility(View.GONE);
         panel.addView(stopUpload,new LinearLayout.LayoutParams(-1,-2));
-        setContentView(panel);
+        setContentView(Channels.withNavigation(this,panel,Channels.Tab.SYNC,true,target->{
+            if(closed)return;
+            if(target==Channels.Tab.SETTINGS){
+                if(authenticated)Channels.settings(this,true);
+            }else openGallery(target);
+        }));
         if(Build.VERSION.SDK_INT>=33)
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::leaveSync);
-        cookie=android.webkit.CookieManager.getInstance().getCookie(ShareActivity.HOME);
+        cookie=sessionCookie();
         if(cookie==null){lock();return;}
         setBusy(true);
         worker.execute(()->{
@@ -1177,12 +1178,24 @@ public final class SyncActivity extends Activity {
             if(!handedOff&&!closed)try{request(path+"cancel",new JSONObject(),-1);}catch(Exception ignored){}
         }
     }
+    private static String sessionCookie(){
+        String value=android.webkit.CookieManager.getInstance().getCookie(ShareActivity.HOME);
+        if(value!=null)for(String part:value.split(";")){
+            String pair=part.trim();
+            if(pair.startsWith("__Host-pc_sess=")||pair.startsWith("pc_sess="))return pair;
+        }
+        return null;
+    }
     private void check()throws IOException{
         if(closed||(deadline>0 && SystemClock.elapsedRealtime()>=deadline)||Thread.currentThread().isInterrupted())throw new InterruptedIOException();
     }
     private static class Problem extends IOException {Problem(String message){super(message);}}
     private JSONObject request(String path,Object body,long offset)throws Exception{
         check();
+        if(!cookie.equals(sessionCookie())){
+            post(this::lock);
+            throw new InterruptedIOException();
+        }
         HttpURLConnection c=(HttpURLConnection)new URL(ShareActivity.HOME+"api/"+path).openConnection();
         connections.add(c);
         try{
@@ -1494,6 +1507,26 @@ public final class SyncActivity extends Activity {
                 if(stopUpload.getVisibility()==View.VISIBLE)lock();
             }).setNegativeButton("Продолжить",null).show();
     }
+    void showExclusions(){
+        if(closed||filter==3)return;
+        cancelUndo();
+        filter=3;
+        filterButton.setText(FILTERS[filter]+" ▾");
+        refreshViews();
+        if(!busy)summary();
+        (gridMode?grid:list).setSelection(0);
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        if(intent.getBooleanExtra("excluded",false))showExclusions();
+    }
+    void openGallery(Channels.Tab target){
+        // Reorder the existing task instead of destroying the worker or the selection.
+        Intent gallery=new Intent(this,ShareActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            .setAction(target==Channels.Tab.ALBUMS?ShareActivity.ALBUMS:ShareActivity.GALLERY);
+        startActivity(gallery);
+    }
     private void leaveSync(){
         if(busy&&authenticated&&!closed){
             if(!moveTaskToBack(true))toast("Чтобы свернуть приложение, нажмите «Домой».");
@@ -1504,7 +1537,10 @@ public final class SyncActivity extends Activity {
     @Override public void onBackPressed(){leaveSync();}
     @Override protected void onResume(){
         super.onResume();
-        if(deadline>0 && SystemClock.elapsedRealtime()>=deadline){lock();return;}
+        if((deadline>0 && SystemClock.elapsedRealtime()>=deadline)
+                ||cookie==null||!cookie.equals(sessionCookie())){
+            lock();return;
+        }
         foreground=true;
         if(authenticated&&!busy){
             pcState=PcState.CHECKING;

@@ -28,6 +28,26 @@ public final class ShareActivity extends Activity {
     static final String HOME = "https://photocloud.bestserverever.ru/";
     private final Set<Uri> shared = new LinkedHashSet<>();
     private WebView web;
+    static final String ALBUMS="ru.photocloud.share.ALBUMS", GALLERY="ru.photocloud.share.GALLERY";
+    private Channels.Tab pendingTab;
+
+    void openGallery(Channels.Tab tab){
+        if(web==null||!trusted(web.getUrl()))return;
+        String id=tab==Channels.Tab.ALBUMS?"nav-albums":"nav-home";
+        web.evaluateJavascript("(()=>{const b=document.getElementById('"+id+"');"+
+            "if(b&&b.getClientRects().length&&!document.querySelector('dialog[open]'))b.click()})()",null);
+    }
+
+    @Override protected void onPostResume(){
+        super.onPostResume();
+        if(pendingTab!=null&&web!=null&&trusted(web.getUrl())){
+            Channels.Tab target=pendingTab;
+            pendingTab=null;
+            web.evaluateJavascript("api('/api/me',{poll:true}).then(r=>{if(r.ok)refreshPendingGallery()}).catch(()=>showLogin())",null);
+            openGallery(target);
+        }
+    }
+
     private ValueCallback<Uri[]> picker;
 
     private static boolean trusted(String url) {
@@ -79,6 +99,10 @@ public final class ShareActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if(ALBUMS.equals(intent.getAction())||GALLERY.equals(intent.getAction())){
+            pendingTab=ALBUMS.equals(intent.getAction())?Channels.Tab.ALBUMS:Channels.Tab.HOME;
+            return;
+        }
         if (Intent.ACTION_MAIN.equals(intent.getAction()) && events.uploading) return;
         if (Intent.ACTION_VIEW.equals(intent.getAction())) {
             String url = callbackUrl(intent);
@@ -292,8 +316,13 @@ public final class ShareActivity extends Activity {
                 Collections.singleton(HOME.substring(0, HOME.length()-1)),
                 (view, message, origin, mainFrame, reply) -> {
                     if (!mainFrame || !trusted(view.getUrl()) || message.getType()!=0 || !hasWindowFocus()) return;
-                    if ("settings".equals(message.getData())) Channels.settings(this);
-                    if ("sync".equals(message.getData())) startActivityForResult(new Intent(this, SyncActivity.class),3);
+                    if ("settings".equals(message.getData())) {
+                        view.evaluateJavascript("!!document.getElementById('nav-sync')?.getClientRects().length",visible->{
+                            if(!isFinishing()&&!isDestroyed()&&hasWindowFocus()&&trusted(view.getUrl()))
+                                Channels.settings(this,"true".equals(visible));
+                        });
+                    }
+                    if ("sync".equals(message.getData())) startActivityForResult(new Intent(this, SyncActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),3);
                 });
             WebViewCompat.addWebMessageListener(web, "PhotoCloudLogin",
                 Collections.singleton("https://photocloud.bestserverever.ru"),
