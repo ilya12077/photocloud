@@ -72,7 +72,8 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         async def thread(fn, *args, **kwargs):
             return fn(*args)
 
-        scope = dict(public_error=public_error, FILE_ERRORS=FILE_ERRORS, app=SimpleNamespace(post=lambda *a, **kw: lambda f: f),
+        self.mismatch = Mock()
+        scope = dict(_hash_mismatch=self.mismatch, public_error=public_error, FILE_ERRORS=FILE_ERRORS, app=SimpleNamespace(post=lambda *a, **kw: lambda f: f),
                      Depends=lambda _: None, require_pc=None, _pc_json=lambda r: r.body,
                      run_in_threadpool=thread, on_pc=thread, upload_queue=self.queue,
                      pending_catalogue=self.cat, db=self.db, storage=self.storage,
@@ -118,7 +119,9 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         if self.fault == "after_commit" and path.endswith("/complete"):
             raise ConnectionError("response lost after server commit")
         if self.fault == "tamper_after_ack" and path.endswith("/complete"):
+            stamp = self.destination.stat()
             self.destination.write_bytes(b"x" * len(self.data))
+            os.utime(self.destination, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         return httpx.Response(200, json=result)
 
     def resume(self):
@@ -140,7 +143,7 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         self.fault = "before_commit"
         with self.assertRaises(ConnectionError):
             self.resume()
-        self.assertEqual(self.source.read_bytes(), self.data)
+        self.assertFalse(self.source.exists())
         self.assertEqual(self.destination.read_bytes(), self.data)
         self.assertIsNone(self.cat.receipt(self.ident))
         self.assertEqual(len(self.journal()), 1)
@@ -155,7 +158,7 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             self.resume()
         self.assertEqual(self.cat.receipt(self.ident), "Album/photo.jpg")
-        self.assertTrue(self.source.exists())
+        self.assertFalse(self.source.exists())
         self.assertEqual(len(self.journal()), 1)
         self.restart_server()
         self.restart_client()
@@ -165,21 +168,19 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         complete = [r for r in self.requests if r[0].endswith("/complete")]
         self.assertEqual(complete[0], complete[1])
 
-    def test_destination_corruption_after_ack_preserves_staging_and_journal(self):
+    def test_destination_corruption_after_ack_detected_at_next_scan(self):
         self.fault = "tamper_after_ack"
-        with self.assertRaises(ValueError):
-            self.resume()
-        self.assertEqual(self.source.read_bytes(), self.data)
-        self.assertEqual(len(self.journal()), 1)
-        self.restart_server()
-        self.restart_client()
-        self.fault = None
-        with self.assertRaises(ValueError):
-            self.resume()
-        self.assertTrue(self.source.exists())
-        self.destination.write_bytes(self.data)
         self.resume()
-        self.assert_recovered()
+        self.assertFalse(self.source.exists())
+        self.assertEqual(self.journal(), [])
+        self.restart_server()
+        self.scan()
+        self.mismatch.assert_called_once()
+        photo, expected, actual = self.mismatch.call_args.args
+        self.assertEqual(photo.rel, "Album/photo.jpg")
+        self.assertEqual(expected, self.item["sha"])
+        self.assertEqual(actual, hashlib.sha256(self.destination.read_bytes()).hexdigest())
+        self.assertEqual(self.db.hashes_load()[photo.cache_key()], expected)
 
     def test_marked_upload_cannot_be_confirmed_and_discard_spares_archive(self):
         self.cat.mark([self.ident], "admin", True)
@@ -201,25 +202,21 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         self.assertEqual(self.destination.read_bytes(), self.data)
 
 
-    def test_new_copy_changed_before_ack_preserves_source_and_journal(self):
-        # New files are hashed by the PC during copy and by the server on scan.
-        self.fault = "tamper_before_commit"
+    def test_new_copy_changed_before_local_cleanup_preserves_source_and_journal(self):
+        record = self.client["prepare_upload"](self.cfg, self.item, api=self.api)
+        self.destination.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "файл в галерее изменился"):
-            self.resume()
+            self.client["finish_upload"](self.cfg, record)
         self.assertEqual(self.source.read_bytes(), self.data)
         self.assertEqual(len(self.journal()), 1)
-        self.assertEqual(self.cat.receipt(self.ident), "Album/photo.jpg")
+        self.assertIsNone(self.cat.receipt(self.ident))
         self.restart_server()
         self.restart_client()
-        self.fault = None
-        with self.assertRaises(ValueError):
-            self.resume()
-        self.assertEqual(self.source.read_bytes(), self.data)
         self.destination.write_bytes(self.data)
         self.resume()
         self.assert_recovered()
 
-    def test_server_hash_mismatch_preserves_source_and_no_receipt(self):
+    def test_server_hash_mismatch_keeps_pending_report_without_receipt(self):
         # An indexed original must pass server-side SHA verification before ACK.
         self.destination.parent.mkdir()
         self.destination.write_bytes(self.data)
@@ -228,7 +225,7 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         with self.assertRaises(self.client["ServerError"]):
             self.resume()
         self.assertIsNone(self.cat.receipt(self.ident))
-        self.assertEqual(self.source.read_bytes(), self.data)
+        self.assertFalse(self.source.exists())
         self.assertEqual(len(self.journal()), 1)
         self.assertEqual(self.db.run("SELECT * FROM archive_events"), [])
         self.restart_server()
@@ -288,10 +285,15 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(self.cat.reservation(self.ident))
         self.assertNotIn("Album/photo.jpg", self.scan())
 
-    def test_normal_transfer_hashes_only_copy_and_server_read(self):
+    def test_normal_transfer_reads_back_written_file_once(self):
         globals_ = self.client["resume_upload"].__globals__
-        with patch.dict(globals_, {"restore_digest": Mock(side_effect=AssertionError("unnecessary local rehash"))}):
+        digest = Mock(wraps=globals_["restore_digest"])
+        with patch.dict(globals_, {"restore_digest": digest}):
             self.resume()
+        digest.assert_called_once()
+        checked = digest.call_args.args[0]
+        self.assertEqual(checked.parent, self.destination.parent)
+        self.assertEqual(checked.suffix, ".tmp")
         self.assert_recovered()
 
     def test_batch_isolates_failure_and_confirms_valid_file(self):
@@ -311,37 +313,20 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         self.assertTrue((self.archive/"Restored"/other["staged"]).exists())
         self.assertFalse(self.source.exists())
 
-    def test_progress_reports_receipts_before_batch_returns(self):
-        entries = [{"id": self.ident, "destination": "Album/photo.jpg"},
-                   {"id": "0"*32, "destination": "Album/other.jpg"}]
-        confirmed = threading.Event()
-        published = threading.Event()
-
-        def call(method, path, body):
-            self.assertEqual(method, "POST")
-            self.assertEqual(body, {"items": entries})
-            if path.endswith("/complete"):
-                self.resume()
-                confirmed.set()
-                self.assertTrue(published.wait(10))
-                return httpx.Response(200)
-            self.assertTrue(confirmed.wait(5))
-            self.assertEqual(path, "/api/pc/uploads/progress")
-            return httpx.Response(200, json={"confirmed": sum(
-                self.cat.receipt(it["id"]) == it["destination"] for it in entries)})
-
+    def test_progress_finishes_before_background_delivery(self):
         stages = []
-
-        def progress(stage, item, count):
-            stages.append(stage)
-            if "1 из 2" in stage:
-                published.set()
-
-        response = self.client["confirm_upload_with_progress"](
-            SimpleNamespace(call=call), {"items": entries}, entries, progress)
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("0 из 2", stages[0])
-        self.assertIn("1 из 2", stages[-1])
+        done, errors = self.client["move_upload_batch"](
+            self.cfg, self.api, [self.item],
+            lambda stage, item, count: stages.append((stage, count)), defer_report=True)
+        self.assertEqual((done, errors), ([self.item], []))
+        self.assertLess(stages.index(("Копирование", len(self.data))),
+                        stages.index(("Проверка SHA-256", len(self.data))))
+        self.assertEqual(stages[-1][0], "Файл перенесён")
+        self.assertFalse(self.source.exists())
+        self.assertIsNone(self.cat.receipt(self.ident))
+        self.assertEqual(len(self.journal()), 1)
+        self.client["retry_approved_uploads"](self.cfg, self.api)
+        self.assert_recovered()
 
     def test_upload_batches_are_bounded_by_bytes_and_count(self):
         items = [{"size":1} for _ in range(101)]
@@ -401,7 +386,9 @@ class UploadLifecycleIntegrationTests(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             self.resume()
         self.assertIn("Album/photo.jpg", self.scan())
-        self.assertTrue(self.source.exists())
+        self.assertFalse(self.source.exists())
+        self.assertEqual(self.destination.read_bytes(), self.data)
+        self.assertEqual(len(self.journal()), 1)
 
     def test_legacy_discard_without_selection_revision_is_rejected(self):
         result = self.request("POST", "/api/pc/uploads/discard",
