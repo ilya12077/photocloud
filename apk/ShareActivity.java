@@ -548,7 +548,7 @@ public final class ShareActivity extends Activity {
                 int percent = Integer.parseInt(parts[1]);
                 if (lock != null) lock.acquire(30*60*1000L);
                 boolean verify = parts[0].equals("verify");
-                String stage = verify ? "Проверка на ПК" : "Загрузка";
+                String stage = verify ? "Проверка SHA-256" : "Загрузка";
                 String line = stage + " · " + percent + "%";
                 if (parts.length == 7) {
                     long sent = Long.parseLong(parts[4]), total = Long.parseLong(parts[5]);
@@ -556,16 +556,15 @@ public final class ShareActivity extends Activity {
                     double speed = Long.parseLong(parts[6]);
                     String rate = speed <= 0 || verify ? "—" : String.format(new Locale("ru"),
                         "%.1f %s", speed*8/(speed>=125000?1e6:1e3), speed>=125000?"Мбит/с":"кбит/с");
-                    String eta = verify ? "проверка" : speed<=0 ? "вычисляется" :
-                        left==0 ? "0 с" : "≈ " + SyncActivity.eta(left/speed);
                     String files = parts[2].equals("0") ? "Подготовка · файлов: " + parts[3] : "Файл " + parts[2] + " из " + parts[3];
                     String volume = SyncActivity.byteSize(sent) + " из " + SyncActivity.byteSize(total);
-                    String title = stage + " · " + percent + "%";
-                    String expanded = files + " · " + rate;
-                    line = expanded.startsWith("Файл ") ? expanded.substring(5) : expanded;
+                    String title = verify ? "Вычисляется хэш SHA-256 копии на ПК" : stage + " · " + percent + "%";
+                    String detail = verify ? "Сервер проверяет целостность файла" :
+                        left == 0 ? "Данные переданы" : speed <= 0 ? "Ожидаем подтверждения передачи" :
+                        rate + " · осталось ≈ " + SyncActivity.eta(left/speed);
+                    line = verify ? "Передано " + volume : files + " · " + detail;
                     b.setContentTitle(title).setStyle(new android.app.Notification.BigTextStyle()
-                        .bigText(expanded + "\nПередано " + volume + "\nОсталось " + SyncActivity.byteSize(left)
-                            + " · " + eta));
+                        .bigText(files + "\nПередано " + volume + "\n" + detail));
                 }
                 nm.notify(41, b.setContentText(line).setProgress(100, percent, false).build());
             } else {

@@ -61,13 +61,24 @@ public final class SyncActivity extends Activity {
     private ProgressBar uploadBar;
     private TextView uploadStats;
     private SelectionSurface selectionSurface;
-    private boolean partial;
+    private volatile boolean partial;
+    private static final String INDEX_WAIT="Индекс сервера неполный. Повторим сверку автоматически через 30 с.";
+    private final Runnable indexRetry=()->{
+        if(!closed&&foreground&&authenticated&&partial&&!busy&&!asking&&hasAccess())
+            startScan(false,true);
+    };
+    private void scheduleIndexRetry(){
+        ui.removeCallbacks(indexRetry);
+        if(partial&&foreground&&authenticated&&!busy&&!closed&&hasAccess())
+            ui.postDelayed(indexRetry,30000);
+    }
     private static final String OK="Загружено", NEW="Не загружено", DELETED="Удалено из архива",
         IGNORE="Исключено", SERVER_IGNORE="Исключено (на сервере)", REVIEW="Нужно проверить", ERROR="Ошибка", MISSING="Пропало из архива";
     private static final class Photo {
         Uri uri;
         String folder,name,stamp,sha,state,target,cachedState;
         long size,mtime,taken;
+        volatile long hashedBytes;
         boolean selected;
     }
 
@@ -320,6 +331,7 @@ public final class SyncActivity extends Activity {
         busy=b;filterButton.setEnabled(!b);folders.setEnabled(!b);send.setEnabled(false);
         refreshViews();updateActions();
         if(!b)schedulePcPoll(0);
+        scheduleIndexRetry();
     }
     private void schedulePcPoll(long delay){
         ui.removeCallbacks(pcPoll);
@@ -493,23 +505,35 @@ public final class SyncActivity extends Activity {
         String s=prefs.getString("to:"+p,"");
         return s.isEmpty()?"Корень архива":s;
     }
-    private void startScan(boolean force){
+    private void startScan(boolean force){startScan(force,false);}
+    private void startScan(boolean force,boolean retry){
         if(busy||closed)return;
-        setBusy(true);entries.clear();refreshViews();updateActions();
-        showStatus("Сверяем с архивом…");
+        Map<Uri,String> selected=new HashMap<>();
+        if(retry){
+            for(Photo f:entries)if(f.selected&&uploadable(f))selected.put(f.uri,f.sha);
+        }else entries.clear();
+        setBusy(true);
+        showStatus("Проверяем доступность ПК…");
         worker.execute(()->{
             try{
                 PcState ready=readPcState();
                 post(()->{pcState=ready;updateActions();});
+                post(()->showStatus("Получаем индекс сервера…"));
                 snapshot();
+                if(retry&&partial){
+                    post(()->{setBusy(false);summary();});
+                    return;
+                }
+                post(()->showStatus("Сверяем файлы на телефоне…"));
                 List<Photo> files=photos();
                 List<Photo> result=scanFiles(files,force);
                 result.sort(mediaOrder());
                 post(()->{
-                    entries.addAll(result);setBusy(false);summary();
+                    for(Photo f:result)if(uploadable(f)&&f.sha.equals(selected.get(f.uri)))f.selected=true;
+                    entries.clear();entries.addAll(result);setBusy(false);summary();
                     if(!albums.isEmpty()&&!prefs.contains("folders"))pick();
                 });
-            }catch(Exception e){post(()->{setBusy(false);showStatus("Сверка недоступна. Проверьте связь, доступ к медиа и версию сервера.");});}
+            }catch(Exception e){post(()->{if(retry)partial=true;setBusy(false);showStatus("Сверка недоступна. Проверьте связь, доступ к медиа и версию сервера.");});}
         });
     }
 
@@ -597,8 +621,10 @@ public final class SyncActivity extends Activity {
                 List<Photo> batch=files.subList(start,end);
                 if(!force)loadCache(batch);
                 int pending=0;
+                long bytesToHash=0;
                 for(Photo f:batch){
                     if(f.sha!=null&&f.size>0&&f.size<=4294967296L)continue;
+                    if(f.size>0&&f.size<=4294967296L)bytesToHash+=f.size;
                     jobs.submit(()->{
                         check();
                         try{identify(f,buffers.get());}
@@ -612,7 +638,11 @@ public final class SyncActivity extends Activity {
                     long now=SystemClock.elapsedRealtime();
                     if(now>=nextUpdate){
                         int done=end-pending;
-                        post(()->showStatus("Проверено "+done+" из "+files.size()));
+                        long hashed=0;
+                        for(Photo f:batch)hashed+=f.hashedBytes;
+                        String detail=bytesToHash>0?" · "+byteSize(hashed)+" из "+byteSize(bytesToHash):"";
+                        post(()->showStatus("Вычисляется хэш SHA-256 на телефоне"+detail+
+                            "\nПроверено файлов: "+done+" из "+files.size()));
                         nextUpdate=now+500;
                     }
                     Future<Void> completed=jobs.poll(500,TimeUnit.MILLISECONDS);
@@ -659,7 +689,7 @@ public final class SyncActivity extends Activity {
         long count=0;
         try(InputStream in=open(f)){
             int n;
-            while((n=in.read(buf))!=-1){check();hash.update(buf,0,n);count+=n;}
+            while((n=in.read(buf))!=-1){check();hash.update(buf,0,n);count+=n;f.hashedBytes=count;}
         }
         if(count!=f.size)throw new IOException();
         f.sha=hex(hash.digest());
@@ -922,7 +952,7 @@ public final class SyncActivity extends Activity {
         worker.execute(()->{
             try{
                 snapshot();
-                if(partial)throw new IOException();
+                if(partial){post(()->{setBusy(false);summary();});return;}
                 Map<Photo,String> states=new LinkedHashMap<>();
                 int changed=writeExclusions(batch,ignoring,states);
                 int count=changed,skipped=batch.size()-changed;
@@ -946,7 +976,7 @@ public final class SyncActivity extends Activity {
         for(Photo f:entries)if(ERROR.equals(f.state))errors++;
         boolean limited=!fullMedia();
         showStatus(((limited?"Доступна только часть медиатеки.\n":"")+
-            (partial?"Индекс неполный. Повторите сверку позже.\n":"")+
+            (partial?INDEX_WAIT+"\n":"")+
             (errors>0?"Ошибок: "+errors+"\n":"")+
             (entries.isEmpty()?(limited?"Проверьте доступ к выбранным папкам.":"Выберите папки с фото и видео."):
             (visibleFiles.isEmpty()?"Нет файлов в этом разделе":""))).trim());
@@ -1003,6 +1033,7 @@ public final class SyncActivity extends Activity {
         UploadProgress(List<Photo> batch){count=batch.size();for(Photo f:batch)total+=f.size;}
         void render(long current,String label,boolean checking,boolean force){
             long now=SystemClock.elapsedRealtime(),sent=completed+current;
+            if(checking)samples.clear();
             if(!checking){
                 if(samples.isEmpty()||samples.peekLast()[1]!=sent)samples.add(new long[]{now,sent});
                 while(samples.size()>2&&now-samples.peekFirst()[0]>12000)samples.removeFirst();
@@ -1016,9 +1047,10 @@ public final class SyncActivity extends Activity {
             int pct=total==0?1000:(int)Math.min(1000,sent*1000.0/total);
             String bitrate=speed<=0||checking?"—":String.format(new Locale("ru"),"%.1f %s",
                 speed*8/(speed*8>=1e6?1e6:1e3),speed*8>=1e6?"Мбит/с":"кбит/с");
-            String stats="Передано "+byteSize(sent)+" из "+byteSize(total)+" · осталось "+byteSize(left)
-                +"\nСкорость "+bitrate+" · время до конца "+(checking?"проверка файла":speed>0?"≈ "+eta(left/speed):"вычисляется");
-            String caption=(checking?"Проверка файла на ПК":"Передача файлов")+" · "+label;
+            String volume="Передано "+byteSize(sent)+" из "+byteSize(total);
+            String stats=checking?volume+"\nСервер проверяет целостность файла.":
+                volume+(left==0?"":speed>0?"\n"+bitrate+" · осталось ≈ "+eta(left/speed):"\nОжидаем подтверждения передачи данных…");
+            String caption=checking?"Вычисляется хэш SHA-256 копии на ПК · "+label:"Передача и расчёт SHA-256 · "+label;
             String event=(checking?"verify:":"send:")+pct/10+":"+ordinal+":"+count+":"+sent+":"+total+":"+Math.round(speed);
             post(()->{
                 events.send(event);
@@ -1105,7 +1137,7 @@ public final class SyncActivity extends Activity {
         sendAndExclude.setVisibility(View.GONE);
         uploadBar.setProgress(0);uploadBar.setVisibility(View.VISIBLE);uploadStats.setVisibility(View.VISIBLE);send.setVisibility(View.GONE);
         uploadStats.setText("");
-        showStatus(remaining.isEmpty()?"Проверяем имена и состояние файлов…":"Сохраняем исключения…");
+        showStatus(remaining.isEmpty()?"Проверяем подключение к ПК…":"Сохраняем исключения…");
         worker.execute(()->{
             // Commit the confirmed selection locally before any network request.
             int localCount;
@@ -1132,9 +1164,9 @@ public final class SyncActivity extends Activity {
                     post(()->{pcState=ready;events.send("stop:0:0:0");endUpload();showStatus(saved+pcLabel(ready)+". Загрузка не начата.");});
                     return;
                 }
-                progress.render(0,"подготовка партии",false,true);
+                post(()->showStatus("Получаем индекс сервера…"));
                 snapshot();
-                if(partial)throw new IOException();
+                if(partial)throw new Problem(INDEX_WAIT);
                 int n=0;
                 for(Photo f:batch){
                     check();
@@ -1145,34 +1177,31 @@ public final class SyncActivity extends Activity {
                     String label="файл "+n+"/"+batch.size()+" · "+f.name;
                     if(serverHidden.contains(f.sha)||(!known.contains(f.sha)&&removed.contains(f.sha)&&!restoredDeletion(f.sha))){
                         String state=serverHidden.contains(f.sha)?SERVER_IGNORE:IGNORE;
-                        skipped++;post(()->omitted++);progress.skip(f.size);progress.render(0,label,false,true);
+                        skipped++;post(()->omitted++);progress.skip(f.size);
                         post(()->{f.state=state;f.selected=false;refreshViews();});
                         continue;
                     }
                     if(known.contains(f.sha)){
                         progress.skip(f.size);post(()->omitted++);markUploaded(f);
-                        progress.render(0,label,false,true);
                         continue;
                     }
-                    String transferLabel=label+(pending.isEmpty()?"":" · проверяется предыдущий файл");
-                    progress.render(0,transferLabel,false,true);
+                    post(()->showStatus("Проверяем имя файла на сервере · "+label));
                     String path;
-                    try{path=transfer(f,progress,transferLabel);}
+                    try{path=transfer(f,progress,label);}
                     catch(Exception e){throw uploadFailure(f,e);}
                     progress.complete(f.size);
                     // The verification executor owns this path from now on.
                     pending.addLast(new PendingVerification(f,verifier.submit(()->{finishTransfer(path);return null;})));
-                    progress.render(0,label,false,true);
                     if(pending.size()>=4){
-                        progress.render(0,"ожидание проверки переданных файлов",true,true);
+                        progress.render(0,pending.peekFirst().photo.name,true,true);
                         awaitVerification(pending.removeFirst());
                     }
                 }
             }catch(Exception e){failure=e;}
             finally{
                 // Even if a later transfer fails, settle earlier confirmations.
-                if(!pending.isEmpty()&&!closed)progress.render(0,"ожидание проверки переданных файлов",true,true);
                 while(!pending.isEmpty()&&!closed){
+                    progress.render(0,pending.peekFirst().photo.name,true,true);
                     try{awaitVerification(pending.removeFirst());}
                     catch(Exception e){if(failure==null)failure=e;}
                 }
@@ -1200,6 +1229,7 @@ public final class SyncActivity extends Activity {
             int pos=f.name.lastIndexOf('.');
             meta.put("name",f.name.substring(0,pos)+"-"+f.sha.substring(0,12)+f.name.substring(pos));
         }
+        post(()->showStatus("Подготавливаем запись на ПК · "+label));
         String id=request("upload/start",meta,-1).getString("id");
         if(!id.matches("[0-9a-f]{32}"))throw new IOException();
         String path="upload/"+id+"/";
@@ -1207,6 +1237,7 @@ public final class SyncActivity extends Activity {
         try(InputStream in=open(f)){
             MessageDigest hash=digest();
             long offset=0;
+            progress.render(0,label,false,true);
             byte[] buf=new byte[2097152];
             while(offset<f.size){
                 int len=(int)Math.min(buf.length,f.size-offset);
@@ -1217,7 +1248,17 @@ public final class SyncActivity extends Activity {
                     at+=n;
                 }
                 hash.update(buf,0,len);
-                long next=request(path+"chunk",len==buf.length?buf:Arrays.copyOf(buf,len),offset).getLong("offset");
+                Runnable slowChunk=()->{
+                    if(!closed&&busy){
+                        showStatus("Ждём ответ сервера · "+label);
+                        uploadStats.setText("Передача блока ещё не подтверждена. Проверьте соединение, если ожидание затянется.");
+                    }
+                };
+                ui.postDelayed(slowChunk,8000);
+                long next;
+                try{
+                    next=request(path+"chunk",len==buf.length?buf:Arrays.copyOf(buf,len),offset).getLong("offset");
+                }finally{ui.removeCallbacks(slowChunk);}
                 if(next!=offset+len)throw new IOException();
                 offset=next;
                 progress.render(offset,label,false,false);
@@ -1605,10 +1646,12 @@ public final class SyncActivity extends Activity {
             updateActions();
         }
         schedulePcPoll(0);
+        scheduleIndexRetry();
     }
     @Override protected void onStop(){
         super.onStop();
         foreground=false;
+        ui.removeCallbacks(indexRetry);
         ui.removeCallbacks(pcPoll);
         // Keep the existing screen and its state when the task is merely backgrounded.
     }
