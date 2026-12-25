@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.31"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.32"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog==7.1.1"), ("httpx", "httpx==0.29.0"), ("PIL", "pillow==13.0.0"), ("cryptography", "cryptography==50.0.2"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -561,11 +561,13 @@ def restore_path(root: Path, rel: str, restored: bool = False) -> Path:
     return p
 
 
-def restore_digest(path: Path) -> str:
+def restore_digest(path: Path, progress=None) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(4 * 1024 * 1024), b""):
             h.update(chunk)
+            if progress:
+                progress(f.tell())
     return h.hexdigest()
 
 
@@ -662,12 +664,11 @@ def decode_upload_preview(raw):
 
 
 def import_uploaded(root: Path, item: dict, destination_folder: str = "", progress=None,
-                    reserve=None, fixed_destination=None) -> str:
+                    reserve=None, fixed_destination=None, verify_progress=None, verified=None) -> str:
     """Без перезаписи импортировать подтверждённую сервером копию из Restored.
 
-    Копируем в .tmp внутри папки назначения с одновременным вычислением SHA-256,
-    сверяем хеш потока и атомарно создаём неперезаписываемый
-    hardlink в конечное имя. Исходник удаляем только после ACK сервера.
+    После fsync перечитываем записанный файл. В галерею публикуется тот же
+    файл через hardlink без перезаписи. При ошибке исходник остаётся в Restored.
     """
     import stat
     import tempfile
@@ -734,7 +735,6 @@ def import_uploaded(root: Path, item: dict, destination_folder: str = "", progre
         with tempfile.NamedTemporaryFile(prefix=".photocloud-upload-", suffix=".tmp",
                                          dir=parent, delete=False) as out:
             temp = Path(out.name)
-            h = hashlib.sha256()
             copied = 0
             with src.open("rb") as f:
                 while True:
@@ -745,14 +745,21 @@ def import_uploaded(root: Path, item: dict, destination_folder: str = "", progre
                     if copied > size:
                         raise ValueError("изменён размер загруженного файла")
                     out.write(part)
-                    h.update(part)
                     if progress:
                         progress(copied)
             out.flush()
             os.fsync(out.fileno())
-        if copied != size or h.hexdigest() != digest:
-            raise ValueError("загруженная копия не прошла повторную проверку")
         os.utime(temp, (item["mtime"], item["mtime"]))
+        def identity(path):
+            st = path.lstat()
+            return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+        written = identity(temp)
+        if verify_progress:
+            verify_progress(0)
+        if (copied != size or written[2] != size or restore_digest(temp, verify_progress) != digest
+                or identity(temp) != written):
+            raise ValueError("записанная копия не прошла проверку SHA-256")
         for index in range(1, 100):
             finalname = name if index == 1 else f"{stem} ({index}){ext}"
             candidate = parent / finalname
@@ -766,12 +773,19 @@ def import_uploaded(root: Path, item: dict, destination_folder: str = "", progre
                 # BEFORE the first visible gallery filename can be created.
                 if reserve:
                     reserve(relative, False)
+                if identity(temp) != written:
+                    raise ValueError("копия изменилась после проверки")
                 os.link(temp, candidate)
+                if verified is not None:
+                    verified(written)
                 return relative
             if (stat.S_ISREG(st.st_mode) and not getattr(st, "st_file_attributes", 0) & 0x400
                     and st.st_nlink == 1 and st.st_size == size and restore_digest(candidate) == digest):
+                existing = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
                 if reserve:
                     reserve(relative, True)
+                if verified is not None:
+                    verified(existing)
                 return relative
             if fixed_destination is not None:
                 raise FileExistsError("зарегистрированный путь занят другим файлом")
@@ -816,8 +830,8 @@ def upload_stamp(path):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_nlink)
 
 
-def prepare_upload(cfg, item, destination=None, progress=None, approved=None, api=None):
-    """Prepare a durable transfer. Only replays need local full-file rechecks."""
+def prepare_upload(cfg, item, destination=None, progress=None, approved=None, api=None, verify_progress=None):
+    """Bind the verified local copy to its journalled destination."""
     if approved is None:
         approved = {i["id"]:(i,dst) for i,dst in upload_journal(cfg)}
     saved = approved.get(item["id"])
@@ -868,9 +882,11 @@ def prepare_upload(cfg, item, destination=None, progress=None, approved=None, ap
             raise FileNotFoundError("временная копия отсутствует")
         if saved is None:
             upload_journal(cfg,item)
+        checked = []
         try:
             destination = import_uploaded(root,item,item["folder"],progress=progress,
-                                          reserve=reserve_path,fixed_destination=destination)
+                                          reserve=reserve_path,fixed_destination=destination,
+                                          verify_progress=verify_progress,verified=checked.append)
         except OSError:
             release_path(attempted)
             raise
@@ -878,6 +894,12 @@ def prepare_upload(cfg, item, destination=None, progress=None, approved=None, ap
             raise ValueError("временная копия изменилась при переносе")
         dst = restore_path(root,destination)
         destination_stamp = upload_stamp(dst)
+        if checked != [destination_stamp[:4]]:
+            raise ValueError("файл в галерее изменился после проверки")
+    elif src is None and saved and saved[1] == destination:
+        # Cleanup already happened. Only replay the notification, even if the
+        # destination has since changed. The server must see the original SHA.
+        return item, destination, None, None
     else:
         # A persisted receipt can bypass the server's SHA check on a replay.
         destination_stamp = upload_stamp(dst)
@@ -900,8 +922,10 @@ def prepare_upload(cfg, item, destination=None, progress=None, approved=None, ap
 
 
 def finish_upload(cfg, prepared):
-    """Only clean up after the exact destination was acknowledged by the server."""
+    """Remove only the unchanged source. Keep the journal until notification succeeds."""
     item, destination, source_stamp, destination_stamp = prepared
+    if source_stamp is None:
+        return destination
     root = Path(cfg.root)
     dst = restore_path(root,destination)
     if upload_stamp(dst) != destination_stamp:
@@ -918,7 +942,6 @@ def finish_upload(cfg, prepared):
             src.parent.rmdir()
         except OSError:
             pass
-    upload_journal(cfg,item,remove=True)
     return destination
 
 
@@ -926,11 +949,13 @@ def resume_upload(cfg, api, item, destination=None):
     with _upload_move_lock:
         prepared = prepare_upload(cfg,item,destination,api=api)
         item, destination = prepared[:2]
+        finish_upload(cfg,prepared)
         response = api.call("POST","/api/pc/uploads/complete",
                             {"id":item["id"],"destination":destination})
         if response.status_code != 200 or not response.json().get("ok"):
             raise ServerError(_err(response))
-        return finish_upload(cfg,prepared)
+        upload_journal(cfg,item,remove=True)
+        return destination
 
 
 def upload_batches(items, max_files=50, max_bytes=512*1024**2):
@@ -946,66 +971,33 @@ def upload_batches(items, max_files=50, max_bytes=512*1024**2):
         yield batch
 
 
-def confirm_upload_with_progress(api, body, entries, progress):
-    total = len(entries)
-    started = time.monotonic()
-    confirmed = 0
-
-    def show():
-        elapsed = int(time.monotonic() - started)
-        progress(f"Подтверждение сервером: {confirmed} из {total} · {elapsed} с", None, 0)
-
-    show()
-    with concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="upload-confirm") as pool:
-        request = pool.submit(api.call, "POST", "/api/pc/uploads/complete", body)
-        polling = True
-        while not request.done():
-            concurrent.futures.wait((request,), timeout=2)
-            if request.done():
-                break
-            if polling:
-                try:
-                    r = api.call("POST", "/api/pc/uploads/progress", {"items": entries})
-                    if r.status_code == 200:
-                        count = r.json().get("confirmed")
-                        if type(count) is int and 0 <= count <= total:
-                            confirmed = max(confirmed, count)
-                    elif r.status_code in (404, 405):
-                        polling = False
-                except (httpx.HTTPError, OSError, ValueError, ServerError):
-                    log.debug("прогресс подтверждения временно недоступен", exc_info=True)
-            if not request.done():
-                show()
-        return request.result()
-
-
-def move_upload_batch(cfg, api, items, progress=None):
-    """Prepare local copies, then acknowledge the batch; errors remain per file."""
-    def complete(body, entries):
-        if progress is not None:
-            return confirm_upload_with_progress(api, body, entries, progress)
-        return api.call("POST", "/api/pc/uploads/complete", body)
-
+def move_upload_batch(cfg, api, items, progress=None, *, defer_report=False):
+    """Complete local transfers before reporting them to the server."""
     update = progress or (lambda *args: None)
     done, failures, prepared = [], [], []
     with _upload_move_lock:
         approved = {i["id"]:(i,dst) for i,dst in upload_journal(cfg)}
         for item in items:
             try:
-                update("Копирование и SHA-256",item,0)
-                prepared.append(prepare_upload(cfg,item,progress=lambda n,i=item: update("Копирование и SHA-256",i,n),
-                                               approved=approved,api=api))
-                update("Копия подготовлена",item,item["size"])
+                update("Копирование",item,0)
+                record = prepare_upload(cfg,item,progress=lambda n: update("Копирование",item,n),
+                                        verify_progress=lambda n: update("Проверка SHA-256",item,n),
+                                        approved=approved,api=api)
+                finish_upload(cfg,record)
+                prepared.append(record)
+                done.append(item)
+                update("Файл перенесён",item,0)
             except Exception as exc:
                 log.exception("подготовка переноса %s",item["name"])
                 failures.append((item,str(exc)))
                 update("Ошибка подготовки",item,0)
-        if not prepared:
+        # The UI refresh worker drains the journal even after a restart.
+        if defer_report or not prepared:
             return done, failures
         entries = [{"id":p[0]["id"],"destination":p[1]} for p in prepared]
         accepted, errors = {}, {}
         try:
-            r = complete({"items":entries}, entries) if len(entries)>1 else None
+            r = api.call("POST", "/api/pc/uploads/complete", {"items":entries}) if len(entries)>1 else None
             if r is not None and r.status_code == 200:
                 data = r.json()
                 accepted = {i["id"]:i["destination"] for i in data.get("completed",[])}
@@ -1016,7 +1008,7 @@ def move_upload_batch(cfg, api, items, progress=None):
                 # An older server only understands the single-file request.
                 for entry in entries:
                     try:
-                        r = complete(entry, [entry])
+                        r = api.call("POST", "/api/pc/uploads/complete", entry)
                         if r.status_code != 200 or not r.json().get("ok"):
                             raise ServerError(_err(r))
                         accepted[entry["id"]] = entry["destination"]
@@ -1031,14 +1023,17 @@ def move_upload_batch(cfg, api, items, progress=None):
             try:
                 if accepted.get(item["id"]) != destination:
                     raise ServerError(errors.get(item["id"],"нет подтверждения сервера"))
-                update("Завершение переноса",item,0)
-                finish_upload(cfg,record)
-                done.append(item)
-                update("Файл перенесён",item,0)
+                upload_journal(cfg,item,remove=True)
+                try:
+                    # Only remove the now empty folder of this validated manifest.
+                    parent = Path(cfg.root) / "Restored" / "PhotoCloud-Uploads" / item["id"]
+                    if parent.resolve() == Path(cfg.root).resolve() / "Restored" / "PhotoCloud-Uploads" / item["id"]:
+                        parent.rmdir()
+                except OSError:
+                    pass
             except Exception as exc:
-                log.exception("завершение переноса %s",item["name"])
-                failures.append((item,str(exc)))
-                update("Ошибка переноса",item,0)
+                log.warning("перенесён %s, уведомление сервера отложено: %s",item["name"],exc)
+                update("Перенесено, уведомление сервера отложено",item,0)
     return done, failures
 
 
@@ -1963,8 +1958,9 @@ class App:
                 nonlocal last_ui, last_stage
                 if item is not None:
                     ident = item["id"]
-                    if stage in ("Копирование и SHA-256", "Копия подготовлена"):
-                        copied[ident] = max(copied.get(ident,0),n)
+                    if stage in ("Копирование", "Проверка SHA-256"):
+                        offset = sizes[ident] if stage == "Проверка SHA-256" else 0
+                        copied[ident] = max(copied.get(ident,0),offset+n)
                     elif stage == "Файл перенесён":
                         confirmed.add(ident)
                     elif stage in ("Ошибка подготовки","Ошибка переноса"):
@@ -1982,12 +1978,12 @@ class App:
                 eta = f" · осталось ≈ {int(remaining/speed)} с" if speed else ""
                 rate = f" · {human(speed)}/с{eta}" if speed else ""
                 detail = f" · {item['name']}" if item else ""
-                if item and stage == "Копирование и SHA-256":
+                if item and stage in ("Копирование", "Проверка SHA-256"):
                     detail += f" ({human(n)} из {human(item['size'])})"
                 text = (f"Перенесено: {len(confirmed)} из {total} · {human(confirmed_bytes)} из {human(total_bytes)}"
                         f"{rate} · ошибок: {len(rejected_ids)}\n"
                         f"{stage} · пачка {number} из {len(batches)}{detail}")
-                # Two work phases: local preparation and server ACK/cleanup.
+                # Copy and local read-back each account for one full pass.
                 # A partially copied large file moves the bar immediately.
                 value = 100 * (2*settled_bytes+copied_bytes) / max(2*total_bytes,1)
                 self.ui(lambda t=text, v=value: (self.up_move_text.configure(text=t),self.up_move_bar.configure(value=v)))
@@ -1997,7 +1993,8 @@ class App:
                         break
                     show_progress("Подготовка",number,force=True)
                     accepted, rejected = move_upload_batch(self.cfg,self.api,batch,
-                        lambda stage,item,n: show_progress(stage,number,item,n,force=(item is None)))
+                        lambda stage,item,n: show_progress(stage,number,item,n,force=(item is None)),
+                        defer_report=True)
                     done.extend(accepted)
                     failures.extend(f"{item['name']}: {why}" for item,why in rejected)
                     show_progress("Пачка обработана",number,force=True)
@@ -2014,9 +2011,9 @@ class App:
                     + (" · остановлено" if self._up_stop_requested else " · завершено"))
                 self.refresh_uploads()
                 messagebox.showinfo(APP, f"Импортировано: {len(done)} из {total}."
-                    + ("\n\nОстановлено. Подтверждённые операции сохранены." if self._up_stop_requested else "")
+                    + ("\n\nОстановлено. Перенесённые файлы сохранены." if self._up_stop_requested else "")
                     + ("\n\nОшибки:\n" + "\n".join(failures[:12]) if failures else "")
-                    + "\n\nПосле переноса сервер автоматически обновит индекс.")
+                    + "\n\nПК передаст сведения о переносе в фоне. Сервер проверит файлы при индексации.")
             self.ui(finish)
         self.bg(go)
 

@@ -512,6 +512,111 @@ class PCUploadImportTests(unittest.TestCase):
         self.assertEqual(existing.read_bytes(), b"important original")
         self.assertEqual((self.root / "Album/first (2).jpg").read_bytes(), b"new photo")
 
+    def transfer_client(self):
+        import json
+        import logging
+        import sqlite3
+        import threading
+        from contextlib import closing
+        path = ROOT / "pc/photocloud_pc.pyw"
+        names = {"safe_rel", "restore_path", "restore_digest", "import_uploaded",
+                 "upload_journal", "upload_stamp", "prepare_upload", "finish_upload",
+                 "upload_batches", "move_upload_batch", "retry_approved_uploads"}
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree.body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        scope = dict(globals(), json=json, sqlite3=sqlite3, closing=closing,
+                     app_dir=lambda: self.root, _upload_move_lock=threading.RLock(),
+                     log=logging.getLogger("test.transfer"), ServerError=RuntimeError)
+        exec(compile(tree, str(path), "exec"), scope)
+        cfg = SimpleNamespace(root=str(self.root), server="test", client_id="pc")
+        return cfg, scope
+
+    def test_readback_detects_bad_write_before_publication(self):
+        item = self.item()
+        def damage(n):
+            if n == 0:
+                tmp = next((self.root / "Photos").glob(".photocloud-upload-*.tmp"))
+                tmp.write_bytes(b"x" * item["size"])
+                os.utime(tmp, (item["mtime"], item["mtime"]))
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.move(self.root, item, "Photos", verify_progress=damage)
+        self.assertEqual(list((self.root / "Photos").iterdir()), [])
+        self.assertTrue((self.root / "Restored" / item["staged"]).exists())
+
+    def test_cleanup_precedes_server_report_and_retry_never_recopies(self):
+        cfg, client = self.transfer_client()
+        item = self.item()
+        src = self.root / "Restored" / item["staged"]
+        dst = self.root / item["folder"] / item["name"]
+        calls = []
+        def call(method, path, body):
+            calls.append(path.split("/")[-1])
+            if path.endswith("/complete"):
+                self.assertFalse(src.exists())
+                if calls.count("complete") == 1:
+                    raise OSError("offline")
+            return SimpleNamespace(status_code=200, json=lambda: dict(body, ok=True))
+        api = SimpleNamespace(call=call)
+        self.assertEqual(client["move_upload_batch"](cfg, api, [item], defer_report=True), ([item], []))
+        self.assertFalse(src.exists())
+        self.assertEqual(dst.read_bytes(), b"real photo bytes")
+        self.assertEqual(calls, ["reserve"])
+        client["restore_digest"] = lambda *a: self.fail("unexpected rehash")
+        with self.assertLogs("test.transfer", level="WARNING"):
+            client["retry_approved_uploads"](cfg, api)
+        self.assertEqual(len(client["upload_journal"](cfg)), 1)
+        client["retry_approved_uploads"](cfg, api)
+        self.assertEqual(client["upload_journal"](cfg), [])
+        self.assertEqual(calls, ["reserve", "complete", "complete"])
+        self.assertEqual(list(dst.parent.iterdir()), [dst])
+
+    def test_changed_destination_prevents_local_cleanup(self):
+        cfg, client = self.transfer_client()
+        item = self.item()
+        api = SimpleNamespace(call=lambda method, path, body:
+                              SimpleNamespace(status_code=200, json=lambda: dict(body, ok=True)))
+        record = client["prepare_upload"](cfg, item, api=api)
+        (self.root / record[1]).write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            client["finish_upload"](cfg, record)
+        self.assertTrue((self.root / "Restored" / item["staged"]).exists())
+
+    def test_index_flags_corruption_after_local_cleanup(self):
+        import logging
+        import threading
+        import time
+        from app.db import DB
+        from app.pending import PendingCatalogue
+        from app.library import Photo
+        db = DB(self.root / "test.db")
+        self.addCleanup(db.con.close)
+        db.run("CREATE TABLE archive_events(id TEXT PRIMARY KEY, at REAL, kind TEXT, src TEXT, dst TEXT, received REAL)")
+        pending = PendingCatalogue(db)
+        item = dict(self.item(), state="ready")
+        rel = item["folder"] + "/" + item["name"]
+        pending.remember([item])
+        pending.reserve(item["id"], item["sha"], rel)
+        pending.commit_verified(item["id"], item["sha"], rel, item["size"], item["mtime"])
+        dst = self.root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(b"x" * item["size"])
+        os.utime(dst, (item["mtime"], item["mtime"]))
+        photo = Photo("abc", rel, 0, item["name"], item["size"], item["mtime"], ".jpg")
+        def ignore(*args):
+            pass
+        scope = dict(db=db, pending_catalogue=pending, storage=LocalStorage(str(self.root)),
+                     time=time, hashlib=hashlib, log=logging.getLogger("test.index"),
+                     mine=SimpleNamespace(mu=threading.Lock(), reload=ignore),
+                     _dmg_mu=threading.Lock(), restorer=SimpleNamespace(enabled=True),
+                     _nosource_set=ignore, _bump_list=ignore, audit=ignore, _notify=ignore,
+                     RESTORED="Restored", clean=lambda s, n: s)
+        for name in ("_damaged_found", "_hash_mismatch", "_finish_upload_imports"):
+            scope[name] = production_function("app/main.py", name, globals_=scope)
+        with self.assertLogs("test.index", level="WARNING"):
+            scope["_finish_upload_imports"]([photo])
+        self.assertEqual(db.damaged_get(rel)["state"], "found")
+        self.assertEqual(db.hashes_load()[photo.cache_key()], item["sha"])
+
     def test_wrong_sha_prevents_copy(self):
         item = self.item()
         item["sha"] = "0" * 64
