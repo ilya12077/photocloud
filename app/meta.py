@@ -116,6 +116,11 @@ def _tiff_date(r: _Buf, base: int, end: int, tz: ZoneInfo) -> float | None:
         for tag, tz_tag in ((0x9003, 0x9011), (0x9004, 0x9012)):   # Original, Digitized
             if tag in sub:
                 candidates.append((ascii_val(sub[tag]), ascii_val(sub[tz_tag]) if tz_tag in sub else None))
+    # Some phone DNGs put DateTimeOriginal directly in IFD0.
+    if 50706 in ifd0:
+        for tag, tz_tag in ((0x9003, 0x9011), (0x9004, 0x9012)):
+            if tag in ifd0:
+                candidates.append((ascii_val(ifd0[tag]), ascii_val(ifd0[tz_tag]) if tz_tag in ifd0 else None))
     for raw, off in candidates:
         ts = _parse_exif_dt(raw, off, tz)
         if ts:
@@ -271,12 +276,18 @@ def folder_year(rel: str) -> int | None:
 
 
 def needs_scan(ext: str) -> bool:
-    return ext in JPEG_EXT or ext in MP4_EXT
+    return ext in JPEG_EXT or ext in MP4_EXT or ext == ".dng"
 
 
 def taken_at(f, ext: str, size: int, tz: ZoneInfo) -> float | None:
     """Дата съёмки (unix ts) или None. f — открытый на чтение файл с поддержкой seek."""
     try:
+        if ext == ".dng":
+            if f.read(2) == b"\xff\xd8":
+                f.seek(0)
+                return _exif_date(f, tz)
+            f.seek(0)
+            return _tiff_date(_Buf(f, min(size, _EXIF_MAX)), 0, size, tz)
         if ext in JPEG_EXT:
             return _exif_date(f, tz)
         if ext in MP4_EXT:

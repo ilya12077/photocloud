@@ -168,7 +168,7 @@ class DirectUploadTests(unittest.TestCase):
         self.assertEqual(list(self.server.iterdir()), [])
 
     def test_supported_and_unsafe_paths(self):
-        for name in ("a.JPG", "video.MP4", "scan.heic", "movie.avi", "movie.mts"):
+        for name in ("a.JPG", "video.MP4", "scan.heic", "raw.DNG", "movie.avi", "movie.mts"):
             self.assertEqual(media_name(name), name)
         for name in ("test.exe","../foo.jpg","CON.mp4","bad:name.mov","x/abc.jpg"):
             with self.subTest(name=name), self.assertRaises(ValueError):
@@ -616,6 +616,11 @@ class PCUploadImportTests(unittest.TestCase):
             scope["_finish_upload_imports"]([photo])
         self.assertEqual(db.damaged_get(rel)["state"], "found")
         self.assertEqual(db.hashes_load()[photo.cache_key()], item["sha"])
+
+    def test_pc_preserves_dng_original(self):
+        item = self.item(payload=b"II*\x00camera data", name="camera.DNG")
+        dst = self.move(self.root, item, "Photos")
+        self.assertEqual((self.root / dst).read_bytes(), b"II*\x00camera data")
 
     def test_wrong_sha_prevents_copy(self):
         item = self.item()

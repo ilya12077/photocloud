@@ -481,7 +481,7 @@ async function refreshPendingGallery() {
 // ---------------------------------------------------------------- загрузка новых фото/видео в Restored через очередь ПК
 const UP = { files: [], busy: false, abort: null, activeId: null, depth: 0, done: 0,
   available: false, offlineMessage: 'Проверяем доступность компьютера…', folderEdited: false };
-const UP_EXT = new Set(['jpg','jpeg','png','webp','gif','bmp','tif','tiff','heic','heif',
+const UP_EXT = new Set(['jpg','jpeg','png','webp','gif','bmp','tif','tiff','heic','heif','dng',
   'mp4','mov','m4v','3gp','webm','mts','m2ts','avi','mpg','mpeg','vob']);
 const upMedia = file => UP_EXT.has(file.name.split('.').pop().toLowerCase());
 function upSafeName(name) {
@@ -927,14 +927,14 @@ async function upHasExif(file) {
     const start = head.getUint32(4,le);
     const count = head.getUint16(start,le);
     for (let i=0; i<count; i++)
-      if (head.getUint16(start+2+12*i,le) === 0x8769) return true;
+      if ([0x8769,0x9003,0x9004].includes(head.getUint16(start+2+12*i,le))) return true;
     return false;
   }
   return null;
 }
 
 async function upCheckExif(files, signal) {
-  const photos = files.filter(f => /\.(jpe?g|png|webp|heic|heif|tiff?)$/i.test(f.name));
+  const photos = files.filter(f => /\.(jpe?g|png|webp|heic|heif|dng|tiff?)$/i.test(f.name));
   const names = [];
   let missing = 0, unknown = 0;
   for (const f of photos) {

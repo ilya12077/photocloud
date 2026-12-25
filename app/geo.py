@@ -44,20 +44,27 @@ def exif_info(data: bytes) -> dict:
     """{width, height, camera, lat, lon} — что нашлось. Битый файл -> {}."""
     out: dict = {}
     try:
-        with Image.open(io.BytesIO(data)) as im:
-            out["width"], out["height"] = im.size
-            ex = im.getexif()
-            if ex.get(274) in (5, 6, 7, 8):          # поворот на 90° — меняем местами
-                out["width"], out["height"] = out["height"], out["width"]
-            make, model = str(ex.get(0x010F) or "").strip(" \x00"), str(ex.get(0x0110) or "").strip(" \x00")
-            if model:
-                out["camera"] = model if make and make.split()[0].lower() in model.lower() else f"{make} {model}".strip()
-            gps = ex.get_ifd(0x8825)
-            if gps and 2 in gps and 4 in gps:
-                lat, lon = _dms(gps[2], gps.get(1, "N")), _dms(gps[4], gps.get(3, "E"))
-                if lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180 \
-                        and not (lat == 0 and lon == 0):
-                    out["lat"], out["lon"] = round(lat, 6), round(lon, 6)
+        if data[:4] in (b"II*\0", b"MM\0*"):
+            # Pillow cannot open every CFA mosaic but can still read its TIFF tags.
+            ex = Image.Exif()
+            ex.load(data)
+            out["width"], out["height"] = int(ex[256]), int(ex[257])
+        else:
+            with Image.open(io.BytesIO(data)) as im:
+                out["width"], out["height"] = im.size
+                ex = im.getexif()
+                ex.get_ifd(0x8825)  # load GPS before closing the backing stream
+        if ex.get(274) in (5, 6, 7, 8):          # поворот на 90° — меняем местами
+            out["width"], out["height"] = out["height"], out["width"]
+        make, model = str(ex.get(0x010F) or "").strip(" \x00"), str(ex.get(0x0110) or "").strip(" \x00")
+        if model:
+            out["camera"] = model if make and make.split()[0].lower() in model.lower() else f"{make} {model}".strip()
+        gps = ex.get_ifd(0x8825)
+        if gps and 2 in gps and 4 in gps:
+            lat, lon = _dms(gps[2], gps.get(1, "N")), _dms(gps[4], gps.get(3, "E"))
+            if lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180 \
+                    and not (lat == 0 and lon == 0):
+                out["lat"], out["lon"] = round(lat, 6), round(lon, 6)
     except Exception:  # noqa: BLE001 — нет EXIF / не картинка — просто без подробностей
         pass
     return out

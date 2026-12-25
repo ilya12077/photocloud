@@ -75,7 +75,7 @@ try:
 except ImportError:
     ec = None
 
-VERSION = "1.2.32"           # по этой строке программа сравнивает себя с версией на GitHub
+VERSION = "1.2.33"           # по этой строке программа сравнивает себя с версией на GitHub
 DEPS = (("watchdog", "watchdog==7.1.1"), ("httpx", "httpx==0.29.0"), ("PIL", "pillow==13.0.0"), ("cryptography", "cryptography==50.0.2"))
 KEY_NAME = "photocloud-pc"
 APP = "PhotoCloud — клиент ПК"
@@ -686,7 +686,7 @@ def import_uploaded(root: Path, item: dict, destination_folder: str = "", progre
     if safe_rel(name) != [name] or parts[2] != name:
         raise ValueError("имя файла не совпадает с манифестом")
     if os.path.splitext(name)[1].lower() not in {
-        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif",
+        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".dng",
         ".mp4", ".mov", ".m4v", ".3gp", ".webm", ".mts", ".m2ts", ".avi", ".mpg", ".mpeg", ".vob"
     }:
         raise ValueError("разрешены только фото и видео")

@@ -22,7 +22,7 @@ except ImportError:
 
 log = logging.getLogger("photocloud.storage")
 
-IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif"}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".dng"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".3gp", ".webm", ".mts", ".m2ts", ".avi", ".mpg", ".mpeg", ".vob"}
 # браузер умеет играть только эти; остальные (видеокамеры AVCHD, старые AVI) — эскиз + скачать
 PLAYABLE_EXT = {".mp4", ".mov", ".m4v", ".3gp", ".webm"}

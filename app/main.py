@@ -35,7 +35,7 @@ from .activity import ArchiveScanDebounce
 from .downloads import DownloadTickets, iter_zip_originals
 from .uploads import (UploadQueue, CHUNK_MAX, UPLOAD_PREFIX, FILE_MAX, media_name,
                       destination_folder, import_path, duplicate_status)
-from . import geo
+from . import dng, geo
 from . import logs
 from . import totp
 from .db import DB, ThumbStore
@@ -127,7 +127,7 @@ _bg_tasks: set = set()
 CONTENT_TYPES = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
     ".gif": "image/gif", ".bmp": "image/bmp", ".tif": "image/tiff", ".tiff": "image/tiff",
-    ".heic": "image/heic", ".heif": "image/heif",
+    ".heic": "image/heic", ".heif": "image/heif", ".dng": "image/x-adobe-dng",
     # .mov отдаём как mp4: Chrome/Edge тогда тоже пытаются его играть (кодек тот же H.264/HEVC)
     ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".3gp": "video/3gpp", ".webm": "video/webm",
     ".mts": "video/mp2t", ".m2ts": "video/mp2t", ".avi": "video/x-msvideo",
@@ -2713,6 +2713,10 @@ def _produce(p, box: int, quality: int, tm: dict | None = None,
     except Exception as e:  # noqa: BLE001
         raise ConnectionError(type(e).__name__) from e
     tm["read"] = tm.get("read", 0) + (time.perf_counter() - t) * 1000
+    if p.ext == ".dng":
+        started = time.perf_counter()
+        data = dng.preview(data, box)
+        tm["decode"] = (time.perf_counter() - started) * 1000
     if small and p.ext in (".heic", ".heif"):
         t1 = time.perf_counter()
         emb = embedded_heic(data, box)
@@ -2737,6 +2741,10 @@ def _produce_pair(p, box_q: int, qual_q: int, tm: dict):
     except Exception as e:  # noqa: BLE001
         raise ConnectionError(type(e).__name__) from e
     tm["read"] = (time.perf_counter() - t) * 1000
+    if p.ext == ".dng":
+        started = time.perf_counter()
+        data = dng.preview(data, max(box_q, S.preview_size))
+        tm["decode"] = (time.perf_counter() - started) * 1000
     quick = render(data, box_q, qual_q, S.image_format, tm)
     return quick, data
 
@@ -2771,7 +2779,7 @@ async def _finish_companion(ckey, cfut, raw, box: int, quality: int) -> None:
 def _fmt_class(p) -> str:
     if p.video:
         return "видео"
-    return {".jpg": "jpeg", ".jpeg": "jpeg", ".heic": "heic", ".heif": "heic", ".png": "png"}.get(p.ext, "другое")
+    return {".jpg": "jpeg", ".jpeg": "jpeg", ".heic": "heic", ".heif": "heic", ".dng": "dng", ".png": "png"}.get(p.ext, "другое")
 
 
 class Perf:
