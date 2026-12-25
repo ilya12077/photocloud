@@ -252,8 +252,15 @@ class UploadedFilesStartupTests(unittest.TestCase):
                  patch.object(self.module["messagebox"],"showinfo"), \
                  patch.dict(os.environ,{"USERPROFILE":directory,"XDG_CONFIG_HOME":directory}):
                 cls._up_move(app)
-                self.assertTrue(source.exists(), "must not delete source before ACK")
+                self.assertFalse(source.exists(), "local verification must allow cleanup before ACK")
                 self.assertEqual((root/"Album"/"photo.jpg").read_bytes(),data)
+                self.assertEqual(calls, [])
+                app.refresh_uploads.assert_called_once()
+                # Run the mocked refresh's background delivery. Lose the first response.
+                self.module["retry_approved_uploads"](cfg,api)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][0], {"id":ident, "destination":"Album/photo.jpg"})
+                self.assertEqual(len(self.module["upload_journal"](cfg)), 1)
                 # Reload the client module, opening the same on-disk journal.
                 restarted = runpy.run_path(str(ROOT / "pc/photocloud_pc.pyw"))
                 self.assertEqual(len(restarted["upload_journal"](cfg)),1)
@@ -261,6 +268,7 @@ class UploadedFilesStartupTests(unittest.TestCase):
                 self.assertEqual(restarted["upload_journal"](cfg),[])
             self.assertFalse(source.exists())
             self.assertEqual([x.name for x in (root/"Album").iterdir()],["photo.jpg"])
+            self.assertEqual(len(calls), 2)
             self.assertEqual(calls[0][0],calls[1][0])
             self.assertNotEqual(calls[0][1],calls[1][1])
             self.assertFalse(app.busy)
