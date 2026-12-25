@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, Mock
 from fastapi import HTTPException
 from PIL import Image, UnidentifiedImageError
 
+from app import video
 from app.activity import ArchiveScanDebounce
 from app.db import DB, ThumbStore
 from app.images import render, TooLarge
@@ -70,11 +71,11 @@ class MediaPipelineIntegrationTests(unittest.TestCase):
                      _vthumbs_run=lambda: None, VERIFY_EVERY=90*86400,
                      thumb_cache={}, loop=SimpleNamespace(call_soon_threadsafe=lambda f: f()),
                      _upload_warm_seen=set(), UnidentifiedImageError=UnidentifiedImageError,
-                     TooLarge=TooLarge, Image=Image,
+                     TooLarge=TooLarge, Image=Image, video=video,
                      _verify_checked=0, _verify_attempt=None, audit=Mock(),
                      _unhashed=lambda: any(not self.db.hash_get(p.cache_key())
                                            for p in self.library.by_id.values()))
-        for name in ("_failure_due", "_thumbnail_retry_plan", "_pthumbs_run", "_auto_thumbs_tick",
+        for name in ("_failure_due", "_thumbnail_retry_plan", "_thumbnail_error", "_pthumbs_run", "_auto_thumbs_tick",
                      "_validate_cached_image", "_audit_saved_thumbnails", "_cache_audit_tick",
                      "_background_index_tick", "_verify_tick"):
             fn = production_function("app/main.py", name, globals_=scope)
@@ -173,6 +174,11 @@ class MediaPipelineIntegrationTests(unittest.TestCase):
         kind = self.kind("s")+"|"+self.kind("t")
         broken = self.key("broken.jpg")
         self.assertIn(broken, self.db.thumbnail_failures("photo", kind))
+        report = self.db.thumbnail_diagnostics("photo")
+        self.assertEqual(len(report), 1)
+        self.assertTrue(report[0]["path"].endswith("broken.jpg"))
+        self.assertIn("UnidentifiedImageError", report[0]["reason"])
+        self.assertEqual(report[0]["attempts"], 1)
         self.assertIsNotNone(self.thumbs.get(self.key("valid.jpg"), self.kind("t")))
         reads = list(self.reads)
         for _ in range(3):
@@ -185,6 +191,26 @@ class MediaPipelineIntegrationTests(unittest.TestCase):
         self.drain()
         self.assertEqual(self.reads.count("broken.jpg"), reads.count("broken.jpg")+1)
         self.assertEqual(self.reads.count("valid.jpg"), reads.count("valid.jpg"))
+
+    def test_thumbnail_report_separates_audio_and_failed_video(self):
+        key = "Архив/Звук.3gp\0" + "123\0" + "1700000000"
+        self.db.vthumb_put(key, "audio", b"")
+        self.db.vthumb_put("film.mp4", "webp", b"frame")
+        broken = "Кино/Ошибка.mov\0" + "555\0" + "1700000000"
+        self.db.thumbnail_failed("video", broken, "webp", 123, "ValueError")
+        self.db.thumbnail_failed("video", broken, "webp", 456, "moov atom not found")
+        self.db.thumbnail_failed("upload", "unrelated", "webp", 456, "decode")
+        self.assertEqual([x["path"] for x in self.db.thumbnail_diagnostics("audio")], ["Архив/Звук.3gp"])
+        item, = self.db.thumbnail_diagnostics("video")
+        self.assertEqual((item["path"], item["size"], item["attempts"]), ("Кино/Ошибка.mov", 555, 2))
+        self.assertEqual(item["reason"], "moov atom not found")
+        self.db.thumbnail_recovered("video", broken, "webp")
+        self.assertEqual(self.db.thumbnail_diagnostics("video"), [])
+
+    def test_ffmpeg_diagnostic_redacts_internal_token(self):
+        detail = video._clean_err(b"moov atom not found\nhttp://127.0.0.1/internal/raw/a?k=private_key-1: invalid data")
+        self.assertNotIn("private_key", detail)
+        self.assertIn("moov atom not found", detail)
 
     def test_due_audit_repairs_thumbnail_and_preserves_original_hash(self):
         self.photo("one.jpg")

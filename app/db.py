@@ -516,7 +516,25 @@ class DB:
         self.run("""INSERT INTO thumbnail_failures VALUES(?,?,?,1,?,?,?)
             ON CONFLICT(scope,key,kind) DO UPDATE SET attempts=attempts+1,
             last_at=excluded.last_at, scan=excluded.scan, reason=excluded.reason""",
-            (scope,key,kind,time.time(),scan,reason[:120]))
+            (scope,key,kind,time.time(),scan,reason[:600]))
+
+    def thumbnail_diagnostics(self, scope):
+        """Archive paths are the first field in the NUL-separated cache key."""
+        if scope == "audio":
+            rows = self.run("""SELECT key, 'Нет видеодорожки', 0, NULL FROM vthumbs
+                               WHERE fmt='audio' ORDER BY key""")
+        elif scope in ("photo", "video"):
+            rows = self.run("""SELECT key, reason, attempts, last_at FROM thumbnail_failures
+                               WHERE scope=? ORDER BY last_at DESC, key""", (scope,))
+        else:
+            raise ValueError("unknown thumbnail scope")
+        items = []
+        for key, reason, attempts, last_at in rows:
+            path, _, rest = key.partition("\0")
+            size = rest.partition("\0")[0]
+            items.append({"path": path, "size": int(size) if size.isdecimal() else None,
+                          "reason": reason, "attempts": attempts, "t": last_at})
+        return items
 
     def thumbnail_recovered(self, scope, key, kind):
         self.run("DELETE FROM thumbnail_failures WHERE scope=? AND key=? AND kind=?", (scope,key,kind))

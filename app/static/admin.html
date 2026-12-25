@@ -129,11 +129,17 @@
 
     <div data-pane="logs" hidden>
       <div class="inline">
-        <select id="log-kind"><option value="audit">Журнал безопасности</option><option value="server">Логи сервера</option></select>
+        <select id="log-kind"><option value="audit">Журнал безопасности</option><option value="server">Логи сервера</option>
+          <option value="photo">Фото без эскиза</option>
+          <option value="video">Видео без эскиза</option>
+          <option value="audio">Только звук</option>
+        </select>
         <select id="log-level" hidden><option value="info">info+</option><option value="warning">warning+</option><option value="error">error</option></select>
         <input id="log-filter" placeholder="фильтр…">
         <button class="btn" id="log-refresh">Обновить</button>
+        <button class="btn" id="log-csv" hidden>Скачать CSV</button>
       </div>
+      <p class="dim2" id="log-count" hidden></p>
       <table class="list logs" id="log"><tbody></tbody></table>
     </div>
   </div>

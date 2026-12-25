@@ -135,11 +135,16 @@ _MODES = {
 _fast_fail = 0
 
 
+def redact_source(text: str) -> str:
+    # Loopback URLs include a private per-process media access token.
+    return re.sub(r"(?i)([?&]k=)[^&\s\x22\x27]+", r"\1[скрыто]", text)
+
+
 def _clean_err(b: bytes, limit: int = 700) -> str:
     """Начало ошибки ffmpeg — самое важное (там причина), хвост — следствия."""
     t = b.decode("utf-8", "replace").replace("\r", "").strip()
     lines = [ln for ln in t.splitlines() if ln.strip()]
-    t = " | ".join(lines)
+    t = redact_source(" | ".join(lines))
     return (t[:limit] + " …") if len(t) > limit else (t or "—")
 
 
@@ -151,7 +156,7 @@ def describe(ffmpeg: str, src: str, protocols: str, demuxer: str) -> str:
         out = r.stderr.decode("utf-8", "replace")
         keep = [ln.strip() for ln in out.splitlines() if "Stream #" in ln or "Duration:" in ln
                 or "displaymatrix" in ln.lower() or "rotation" in ln.lower()]
-        return " | ".join(keep)[:700] or "—"
+        return redact_source(" | ".join(keep))[:700] or "—"
     except Exception as e:  # noqa: BLE001
         return f"не удалось описать ({type(e).__name__})"
 
@@ -386,9 +391,9 @@ def frame(ffmpeg: str, src: str, protocols: str, ext: str, box: int, quality: in
     info = describe(ffmpeg, src, protocols, fmt)
     if "Stream #" in info and "Video:" not in info:
         raise NoVideo("audio only")             # в файле только звук — это не ошибка
-    log.warning("ffmpeg не смог взять кадр из %s (код %s): %s || файл: %s", ext, code,
+    log.warning("ffmpeg не смог взять кадр из %s (код %s): %s || потоки: %s", ext, code,
                 _clean_err(last.stderr), info)
-    raise ValueError("no frame")
+    raise ValueError(f"FFmpeg ({code}): {_clean_err(last.stderr, 420)}")
 
 
 @contextlib.contextmanager

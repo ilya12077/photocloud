@@ -1381,10 +1381,10 @@ function installLibrary(lib) {
     parent[i] = cut < 0 ? 0 : (st.folderIdx.get(p.slice(0, cut)) ?? 0);
     st.children[parent[i]].push(i);
   });
-  for (const ph of lib.photos) {      // отсортированы по дате ↓ -> первое в поддереве и есть обложка
+  for (const ph of lib.photos) {      // по дате ↓, предпочитаем фото, иначе берём кадр видео
     for (let f = ph[1]; f >= 0; f = parent[f]) {
       st.totals[f]++;
-      if (!st.cover[f] && !(ph[6] & F_VIDEO)) st.cover[f] = ph;
+      if (!st.cover[f] || ((st.cover[f][6] & F_VIDEO) && !(ph[6] & F_VIDEO))) st.cover[f] = ph;
     }
   }
   const coll = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });

@@ -2977,7 +2977,7 @@ async def rendered(request: Request, kind: str, pid: str, s: Session) -> Respons
             OSError, ValueError, SyntaxError, MemoryError, video.subprocess.TimeoutExpired) as e:
         # одну и ту же неудачу видят все, кто ждал этот эскиз, — в лог пишем один раз
         if time.time() - failed.get(key, 0) > 2:
-            log.info("не удалось декодировать %s (%s): %s %s", pid, p.name, type(e).__name__, str(e)[:160])
+            _thumbnail_error(p, "Декодирование при просмотре", e)
         if len(failed) > 5000:
             failed.clear()
         failed[key] = time.time()
@@ -3123,6 +3123,22 @@ def _thumbnail_retry_plan(scope, kind, photos, have):
         and _failure_due(failures.get(p.cache_key()), scan, now, S.index_ttl)]
 
 
+def _thumbnail_error(p, step, exc):
+    cause = exc.__cause__ or exc
+    message = str(cause)
+    if isinstance(cause, video.subprocess.TimeoutExpired):
+        message = f"превышено время ожидания ({cause.timeout} с)"
+    elif isinstance(cause, UnidentifiedImageError):
+        message = "формат изображения не распознан"
+    elif isinstance(cause, TooLarge) and not message:
+        message = "превышен лимит размера изображения"
+    message = video.redact_source(" ".join(message.split()))
+    reason = f"{step} · {type(cause).__name__}" + (f" · {message}" if message else "")
+    log.warning("Эскиз %s | путь=%r | размер=%d Б | %s",
+                "видео" if p.video else "фото", p.rel, p.size, reason[:600])
+    return reason[:600]
+
+
 def _pthumbs_run() -> None:
     ks, kt = _pkind("s"), _pkind("t")
     kind = ks + "|" + kt
@@ -3148,23 +3164,31 @@ def _pthumbs_run() -> None:
             break
         k = p.cache_key()
         try:
+            step = "Чтение кэша эскизов"
             # файл с ПК читается один раз: 400 — из оригинала (или встроенного эскиза), 240 — из 400
             # Повторно проверяем БД: эскиз мог появиться при просмотре.
             t = pthumbs.get(k, kt)
             if t is None:
+                step = f"Чтение и обработка фото ({S.thumb_size} px)"
                 t = _produce(p, S.thumb_size, S.thumb_quality, {})
+                step = f"Сохранение эскиза ({S.thumb_size} px)"
                 pthumbs.put(k, kt, t)
+            step = "Чтение малого эскиза"
             if pthumbs.get(k, ks) is None:
+                step = f"Уменьшение эскиза ({S.thumb_small_size} px)"
                 sm = render(t, S.thumb_small_size, S.thumb_quality, S.image_format)
+                step = f"Сохранение эскиза ({S.thumb_small_size} px)"
                 pthumbs.put(k, ks, sm)
+            step = "Обновление статуса эскиза"
             if k in failures:
                 db.thumbnail_recovered("photo", k, kind)
             PT.made += 1
         except Exception as exc:
+            reason = _thumbnail_error(p, step, exc)
             if is_connection_error(exc) and not (exc.__cause__ and is_missing(exc.__cause__)):
                 PT.state = "pc"
                 break
-            db.thumbnail_failed("photo", k, kind, scan, type(exc).__name__)
+            db.thumbnail_failed("photo", k, kind, scan, reason)
             PT.failed += 1
         PT.done += 1
     else:
@@ -3244,23 +3268,29 @@ def _vthumbs_run() -> None:
             VT.state = "stopped"
             break
         try:
+            step = "Чтение кэша видеокадров"
             k = p.cache_key()
             if db.vthumb_get(k, fmt) is None and db.vthumb_get(k, "audio") is None:
+                step = "Получение кадра видео"
                 data = _produce(p, box, S.thumb_quality, {})
+                step = "Сохранение кадра видео"
                 db.vthumb_put(k, fmt, data)
+            step = "Обновление статуса эскиза"
             if k in failures:
                 db.thumbnail_recovered("video", k, kind)
             VT.made += 1
         except video.NoVideo:
             if library.mark_audio(p):
                 VT.audio += 1
+                log.info("Только звук | путь=%r | размер=%d Б | нет видеодорожки", p.rel, p.size)
             if k in failures:
                 db.thumbnail_recovered("video", k, kind)
         except Exception as exc:
+            reason = _thumbnail_error(p, step, exc)
             if is_connection_error(exc) and not (exc.__cause__ and is_missing(exc.__cause__)):
                 VT.state = "pc"
                 break
-            db.thumbnail_failed("video", k, kind, scan, type(exc).__name__)
+            db.thumbnail_failed("video", k, kind, scan, reason)
             VT.failed += 1
         VT.done += 1
     else:
@@ -4938,6 +4968,8 @@ async def admin_bench(_: Session = Depends(require_admin)):
 @app.get("/api/admin/logs")
 async def admin_logs(request: Request, _: Session = Depends(require_admin)):
     kind = request.query_params.get("kind", "audit")
+    if kind in ("photo", "video", "audio"):
+        return no_store(JSONResponse({"items": await run_in_threadpool(db.thumbnail_diagnostics, kind)}))
     if kind == "server":
         lvl = {"debug": 10, "info": 20, "warning": 30, "error": 40}.get(request.query_params.get("level", "info"), 20)
         return no_store(JSONResponse({"items": logs.ring.tail(1000, lvl)}))

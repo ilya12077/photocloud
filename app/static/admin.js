@@ -666,18 +666,62 @@ $('bench-run').onclick = async () => {
 
 // ================================================================== журнал
 
-let logItems = [];
+let logItems = [], loadedLog = '';
+const mediaLog = kind => ['photo', 'video', 'audio'].includes(kind);
+function matchingMedia() {
+  const filter = $('log-filter').value.trim().toLowerCase().replaceAll('\\', '/');
+  return logItems.filter(it => (it.path + ' ' + it.reason).toLowerCase().includes(filter));
+}
+$('log-csv').onclick = () => {
+  if (!mediaLog(loadedLog)) return;
+  const rows = [['Путь от корня архива', 'Размер (байт)', 'Причина', 'Попыток', 'Последняя попытка']];
+  for (const it of matchingMedia()) rows.push([it.path, it.size, it.reason, it.attempts || '', it.t ? dt(it.t) : '']);
+  const field = value => {
+    const text = String(value ?? '').replace(/[\r\n\t]/g, ' ');
+    return '"' + (/^\s*[=+@-]/.test(text) ? "'" : '') + text.replaceAll('"', '""') + '"';
+  };
+  const csv = rows.map(row => row.map(field).join(';')).join('\r\n');
+  const url = URL.createObjectURL(new Blob(['\uFEFF', csv], {type:'text/csv;charset=utf-8'}));
+  const link = el('a'); link.href = url; link.download = 'photocloud-' + loadedLog + '.csv';
+  link.click(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+};
 async function loadLogs() {
   const kind = $('log-kind').value;
+  const media = mediaLog(kind);
+  if (media && POLL && loadedLog === kind) return; // Объёмный отчёт обновляется по кнопке.
   $('log-level').hidden = kind !== 'server';
-  const q = kind === 'server' ? `?kind=server&level=${$('log-level').value}` : '?kind=audit';
-  const r = await act(() => api('/api/admin/logs' + q)); if (!r) return;
-  if (unchanged('logs' + q, r.items.length ? [r.items.length, r.items[r.items.length - 1]] : [])) return;
-  logItems = r.items.slice().reverse();
+  if (kind !== loadedLog) {
+    logItems = []; loadedLog = '';
+    $('log').tBodies[0].replaceChildren();
+    $('log-csv').hidden = $('log-count').hidden = true;
+  }
+  const q = kind === 'server' ? `?kind=server&level=${$('log-level').value}` : '?kind=' + kind;
+  const r = await act(() => api('/api/admin/logs' + q));
+  if (!r || kind !== $('log-kind').value) return;
+  if (!media && unchanged('logs' + q, r.items.length ? [r.items.length, r.items[r.items.length - 1]] : []) && loadedLog === kind) return;
+  loadedLog = kind;
+  logItems = media ? r.items : r.items.slice().reverse();
   drawLogs();
 }
 function drawLogs() {
   const kind = $('log-kind').value, f = $('log-filter').value.trim().toLowerCase();
+  if (kind !== loadedLog) return;
+  if (mediaLog(kind)) {
+    const items = matchingMedia();
+    $('log-csv').hidden = $('log-count').hidden = false;
+    $('log-csv').disabled = !items.length;
+    $('log-count').textContent = `Найдено ${items.length} из ${logItems.length}. Пути указаны от корня архива.` +
+      (items.length > 500 ? ' Показаны первые 500. В CSV войдут все найденные файлы.' : '');
+    const rows = items.slice(0, 500).map(it => {
+      const tr = el('tr');
+      tr.append(el('td', 'wrap mono', it.path), el('td', 'nowrap', it.size == null ? '—' : mb(it.size)),
+        el('td', 'wrap', it.reason));
+      if (it.t) tr.append(el('td', null, `${dt(it.t)} · попыток: ${it.attempts}`));
+      return tr;
+    });
+    $('log').tBodies[0].replaceChildren(...rows);
+    return;
+  }
   const rows = [];
   for (const it of logItems) {
     const text = kind === 'server' ? `${it.lvl} ${it.src} ${it.msg}` : `${AUDIT[it.ev] || it.ev} ${it.user} ${it.ip} ${it.detail}`;
@@ -697,7 +741,7 @@ function drawLogs() {
   }
   $('log').tBodies[0].replaceChildren(...rows);
 }
-$('log-kind').onchange = loadLogs; $('log-level').onchange = loadLogs; $('log-refresh').onclick = loadLogs;
+$('log-kind').onchange = () => { $('log-filter').value = ''; loadLogs(); }; $('log-level').onchange = loadLogs; $('log-refresh').onclick = loadLogs;
 $('log-filter').oninput = drawLogs;
 
 boot();
