@@ -143,6 +143,27 @@ $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button[
 const mb = (b) => (b >= 1e6 ? (b / 1e6).toFixed(1) + ' МБ' : b >= 1e3 ? (b / 1e3).toFixed(1) + ' КБ' : Math.round(b) + ' Б').replace('.', ',');
 function dur(s) { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + ' д ' : '') + (h ? h + ' ч ' : '') + m + ' мин'; }
 
+function coverageText(stored, total) {
+  const count = n => n.toLocaleString('ru');
+  if (stored > total) return 'Обновление данных…';
+  if (!total) return '—';
+  if (stored === total) return `Есть у всех: ${count(total)}`;
+  return `Есть: ${count(stored)} · Нет: ${count(total - stored)}`;
+}
+
+function jobStatus(job) {
+  if (job.state === 'running') {
+    const percent = job.total ? Math.floor(100 * job.done / job.total) : 0;
+    return ' · Обработка: ' + percent + '%';
+  }
+  return { stopped: ' · Ожидание автозапуска', pc: ' · Ожидание ПК',
+    error: ' · Ошибка чтения' }[job.state] || '';
+}
+
+function thumbnailText(v = {}, total = 0) {
+  return coverageText(v.stored || 0, total) + ' (' + mb(v.bytes || 0) + ')' + jobStatus(v);
+}
+
 async function loadOverview() {
   const o = await act(() => api('/api/admin/overview')); if (!o) return;
   if (unchanged('overview', { ...o, uptime: Math.floor(o.uptime / 60) })) return;
@@ -167,21 +188,8 @@ async function loadOverview() {
     ['Не удалось создать эскизы', (o.thumbnail_failures || []).reduce((n,r)=>n+r[1],0).toLocaleString('ru')],
     ['Последняя проверка эскизов', o.media_audit_last ? dt(o.media_audit_last) : '—'],
     ...(o.hashes ? [['Хеши файлов', hashText(o.hashes, o.hashes.unhashed, o.hashes.files)]] : []),
-    ['Эскизы фото в базе', (() => {
-      const v = o.pthumbs || {}; const running = v.state === 'running';
-      const base = `${(v.stored || 0).toLocaleString('ru')} из ${(v.photos || 0).toLocaleString('ru')} (${mb(v.bytes || 0)})`;
-      if (running) return `${base} · считаются: ${v.done.toLocaleString('ru')} из ${v.total.toLocaleString('ru')}`;
-      return base + ({ stopped: ' · ожидание автоматического подсчёта', pc: ' · ожидание ПК — продолжится автоматически' }[v.state] || '')
-        + (v.failed ? ` · не вышло: ${v.failed}` : '');
-    })()],
-    // число — ссылка на свои скрытые (/hidden)
-    ['Эскизы видео в базе', (() => {
-      const v = o.vthumbs || {}; const running = v.state === 'running';
-      const base = `${(v.stored || 0).toLocaleString('ru')} из ${(v.videos || 0).toLocaleString('ru')} (${mb(v.bytes || 0)})`;
-      if (running) return `${base} · считаются: ${v.done.toLocaleString('ru')} из ${v.total.toLocaleString('ru')}`;
-      return base + ({ stopped: ' · ожидание автоматического подсчёта', pc: ' · ожидание ПК — продолжится автоматически' }[v.state] || '')
-        + (v.failed ? ` · не вышло: ${v.failed}` : '');
-    })()],
+    ['Эскизы фото в базе', thumbnailText(o.pthumbs, o.pthumbs?.photos)],
+    ['Эскизы видео в базе', thumbnailText(o.vthumbs, o.vthumbs?.videos)],
     ['Скрыто (у всех пользователей)', (() => { const a = el('a', null, (o.hidden || 0).toLocaleString('ru')); a.href = '/hidden'; a.title = 'Мои скрытые файлы'; return a; })()],
     ['На удаление', (o.delete_marks || 0).toLocaleString('ru')],
     ['Эскизы в RAM', `${mb(o.cache.thumb[0])} из ${mb(o.cache.thumb[1])}`],
@@ -427,10 +435,9 @@ function leftTime(sec) {
 const pace = (x) => (x.speed ? ` · ${mbit(x.speed)}` + (x.eta ? ` · осталось ≈ ${leftTime(x.eta)}` : '') : '');
 // «Хеши файлов»: есть ли хеш у всех файлов, а если нет — как идёт подсчёт недостающих
 function hashText(h, unhashed, files) {
-  if (h.state === 'running') return `считаются: ${h.done.toLocaleString('ru')} из ${h.total.toLocaleString('ru')} (${gb(h.bytes_done)} из ${gb(h.bytes_total)})${pace(h)}`;
-  if (!unhashed) return `есть у всех: ${files.toLocaleString('ru')}`;
-  return `без хеша ${unhashed.toLocaleString('ru')} из ${files.toLocaleString('ru')} — `
-    + (h.state === 'stopped' ? 'ожидание автоматического подсчёта' : h.state === 'error' ? 'подсчёт прервался из-за ошибок чтения' : 'посчитаются после сканирования');
+  const base = coverageText(files - unhashed, files);
+  if (h.state === 'running') return base + jobStatus(h) + ' (' + gb(h.bytes_done) + ' из ' + gb(h.bytes_total) + ')' + pace(h);
+  return base + (unhashed ? jobStatus(h) || ' · После сканирования' : '');
 }
 const dday = (ts) => (ts ? new Date(ts * 1000).toLocaleDateString('ru') : '—');
 function verifyText(v) {
