@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from .storage import MEDIA_EXT, _is_credit_error, _gated, _ntstatus, is_connection_error, is_missing
+from .storage import MEDIA_EXT, _is_credit_error, _gated, _write_smb_block, _ntstatus, is_connection_error, is_missing
 
 log = logging.getLogger("photocloud.uploads")
 
@@ -123,7 +123,7 @@ class UploadQueue:
             self._reading = True
         try:
             # Small read units bound the delay imposed on waiting writers.
-            return source.read(256 * 1024) if self.writer.local else _gated(source.read, 256 * 1024)
+            return source.read(256 * 1024) if self.writer.local else _gated(source.read, 256 * 1024, operation="проверка SHA-256 загрузки")
         finally:
             with self._io_priority:
                 self._reading = False
@@ -207,7 +207,7 @@ class UploadQueue:
                 smb, kw = self.writer._smb, self.writer._kw
                 _gated(smb.register_session, self.writer.host, **kw)
                 self.writer._mkdirs(self.writer.root, [UPLOAD_PREFIX, ident])
-                stream = _gated(smb.open_file, tmp, mode="xb", **kw)
+                stream = _gated(smb.open_file, tmp, mode="xb", buffering=0, operation="создание загрузки", **kw)
             self.active[ident] = {
                 "user": user, "id": ident, "name": name, "folder": folder,
                 "size": size, "mtime": float(mtime), "offset": 0,
@@ -232,14 +232,11 @@ class UploadQueue:
                 if self.writer.local:
                     written = stream.write(data)
                 else:
-                    # После ошибки часть блока уже могла попасть на ПК.
-                    written = _gated(stream.write, data, retry_credits=False)
-                if written is not None and written != len(data):
+                    written = _write_smb_block(stream, data, offset)
+                if written != len(data):
                     raise OSError("неполная запись на ПК")
                 if self.writer.local:
                     stream.flush()
-                else:
-                    _gated(stream.flush, retry_credits=False)
                 item["shaobj"].update(data)
                 item["offset"] += len(data)
                 item["last_activity"] = time.monotonic()

@@ -8,6 +8,7 @@ from __future__ import annotations
 import uuid
 import errno
 import logging
+import re
 import os
 import threading
 import time
@@ -245,14 +246,41 @@ class _Gate:
         self.n, self.bg_max = n, bg_max
         self.used = self.bg_used = self.fg_waiting = 0
         self.credit_limited_until = 0.0
+        self.limit = n
+        self.cooldown = SMB_CREDIT_COOLDOWN
+        self.successes = 0
         self.cv = threading.Condition()
 
-    def credit_shortage(self) -> None:
-        """Нехватка SMB credits: временно не более двух операций, из них одна фоновая."""
+    def credit_shortage(self) -> int:
         with self.cv:
-            self.credit_limited_until = max(self.credit_limited_until,
-                                            time.monotonic() + SMB_CREDIT_COOLDOWN)
+            now = time.monotonic()
+            if self.limit < self.n:
+                self.cooldown = min(120.0, self.cooldown * 2)
+            else:
+                self.cooldown = SMB_CREDIT_COOLDOWN
+            self.limit = max(1, min(2, self.limit // 2))
+            self.credit_limited_until = now + self.cooldown
+            self.successes = 0
             self.cv.notify_all()
+            return self.limit
+
+    def success(self):
+        # Idle time alone is not evidence that the connection has recovered.
+        with self.cv:
+            if self.limit >= self.n:
+                return
+            self.successes += 1
+            now = time.monotonic()
+            if self.successes >= 8 and now >= self.credit_limited_until:
+                self.limit += 1
+                self.cooldown = max(SMB_CREDIT_COOLDOWN, self.cooldown / 2)
+                self.credit_limited_until = now + self.cooldown
+                self.successes = 0
+                self.cv.notify_all()
+
+    def block_size(self):
+        with self.cv:
+            return 64 * 1024 if self.limit < self.n else 256 * 1024
 
     def acquire(self, bg: bool, timeout: float) -> bool:
         end = time.monotonic() + timeout
@@ -262,9 +290,8 @@ class _Gate:
             try:
                 while True:
                     now = time.monotonic()
-                    limited = now < self.credit_limited_until
-                    cap = min(self.n, 2) if limited else self.n
-                    bg_cap = min(self.bg_max, 1) if limited else self.bg_max
+                    cap = self.limit
+                    bg_cap = min(self.bg_max, max(1, cap - 1))
                     if self.used < cap and (not bg or (self.bg_used < bg_cap and not self.fg_waiting)):
                         self.used += 1
                         self.bg_used += bg
@@ -272,12 +299,12 @@ class _Gate:
                     left = end - now
                     if left <= 0:
                         return False
-                    # Просыпаемся, когда ограничение снимется, даже если слоты не освобождались.
-                    credit_left = self.credit_limited_until - now if limited else left
-                    self.cv.wait(min(left, credit_left))
+                    self.cv.wait(left)
             finally:
                 if not bg:
                     self.fg_waiting -= 1
+                    if not self.fg_waiting:
+                        self.cv.notify_all()
 
     def release(self, bg: bool) -> None:
         with self.cv:
@@ -294,9 +321,13 @@ def _background() -> bool:
     return threading.current_thread().name.startswith(("index", "meta"))
 
 
+class _EmptyWrite(OSError):
+    """The SMB server explicitly acknowledged zero bytes."""
+
+
 def _is_credit_error(e: BaseException) -> bool:
     message = str(e).lower()
-    return "credit" in message and "available" in message
+    return isinstance(e, _EmptyWrite) or ("credit" in message and "available" in message)
 
 
 _active: dict[int, float] = {}          # операция -> к какому моменту должна закончиться (для сторожа)
@@ -305,7 +336,7 @@ GATE_WAIT = 30                          # дольше не ждём свобо�
 HANG_AFTER = 40                         # сетевая операция дольше — считаем, что SMB завис
 
 
-def _gated(fn, *a, retry_credits=True, **kw):
+def _gated(fn, *a, retry_credits=True, operation=None, **kw):
     bg = _background()
     attempts = SMB_CREDIT_RETRIES if retry_credits else 1
     for attempt in range(attempts):
@@ -315,22 +346,59 @@ def _gated(fn, *a, retry_credits=True, **kw):
         with _active_mu:
             _active[key] = time.monotonic() + HANG_AFTER
         try:
-            return fn(*a, **kw)
+            result = fn(*a, **kw)
         except Exception as e:  # noqa: BLE001
             if not _is_credit_error(e):
                 raise
             # Не сбрасываем сессию: это перегрузка доступных credits.
             # Ограничиваем новые операции, чтобы credits успели вернуться.
-            _gate.credit_shortage()
-            if attempt == 0:
-                log.warning("SMB: закончились credits — временно снижаю параллелизм")
-            if attempt == attempts - 1:
+            limit = _gate.credit_shortage()
+            retry = attempt + 1 < attempts
+            if callable(retry_credits):
+                retry = retry and retry_credits(e)
+            if attempt == 0 or not retry:
+                log.warning("SMB: %s · операция=%s · фон=%s · лимит=%d · попытка=%d · %s",
+                            "записано 0 байт" if isinstance(e, _EmptyWrite) else "закончились credits",
+                            operation or getattr(fn, "__name__", "SMB"), "да" if bg else "нет",
+                            limit, attempt + 1, "повтор" if retry else "отказ")
+            if not retry:
                 raise
+        else:
+            _gate.success()
+            return result
         finally:
             with _active_mu:
                 _active.pop(key, None)
             _gate.release(bg)
         time.sleep(min(2.0, 0.2 * (2 ** attempt)))
+
+
+def _write_smb_block(stream, data, offset):
+    """Only for unbuffered SMBFileIO. One write issues one offset-based request."""
+    from smbprotocol.exceptions import SMBException
+
+    def safe_to_retry(exc):
+        # smbprotocol checks the sequence window before sending a single WRITE.
+        # A timeout or generic SMB error is never replayed.
+        rejected = type(exc) is SMBException and re.fullmatch(
+            r"Request requires [0-9]+ credits but only [0-9]+ credits are available", str(exc))
+        return (isinstance(exc, _EmptyWrite) or rejected) and stream.tell() == offset + done
+
+    def write_part():
+        part = data[done:done + _gate.block_size()]
+        written = stream.write(part)
+        if type(written) is not int or not 0 <= written <= len(part):
+            raise OSError("неверный размер записи на ПК")
+        if not written:
+            raise _EmptyWrite("ПК подтвердил запись 0 байт")
+        return written
+
+    done = 0
+    while done < len(data):
+        done += _gated(write_part, retry_credits=safe_to_retry, operation="запись загрузки")
+    # No buffered bytes remain. FLUSH can be repeated without reissuing WRITE.
+    _gated(stream.flush, operation="сброс буфера загрузки")
+    return done
 
 
 class _SMBFile:
@@ -340,7 +408,7 @@ class _SMBFile:
         self._f = f
 
     def read(self, n: int = -1) -> bytes:
-        return _gated(self._f.read, n)
+        return _gated(self._f.read, n, operation="чтение оригинала")
 
     def seek(self, *a):
         return self._f.seek(*a)            # локальная операция, сеть не трогает
@@ -520,7 +588,7 @@ class SMBStorage:
                     self.index_checkpoint()
                 prefix, d = stack.pop()
                 try:
-                    entries = _gated(lambda: list(self._smb.scandir(d, **self._creds)))
+                    entries = _gated(lambda: list(self._smb.scandir(d, **self._creds)), operation="обход папок")
                 except OSError as e:
                     # корень шары недоступен (нет шары, нет прав, лимит подключений) — это ошибка
                     # индексации целиком; недоступная подпапка — просто пропускаем её
@@ -553,7 +621,7 @@ class SMBStorage:
     def open(self, rel: str) -> BinaryIO:
         path = self.base + "\\" + "\\".join(_check_rel(rel))
         return _SMBFile(self._retry(
-            lambda: _gated(self._smb.open_file, path, mode="rb", share_access="rw", **self._creds)))
+            lambda: _gated(self._smb.open_file, path, mode="rb", share_access="rw", operation="открытие оригинала", **self._creds)))
 
     def file_size(self, rel: str) -> int | None:
         stamp = self.file_stamp(rel)

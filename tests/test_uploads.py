@@ -281,6 +281,77 @@ class DirectUploadTests(unittest.TestCase):
         self.assertIn("Depends(require_pc)", ast.get_source_segment(source, fn))
         self.assertIn("upload_queue.discard", ast.get_source_segment(source, fn))
 
+    def test_smb_adapts_to_repeated_credit_pressure_and_recovers_in_steps(self):
+        from app import storage
+        from unittest.mock import patch
+        gate = storage._Gate(6, 4)
+        with patch.object(storage.time, "monotonic", return_value=100) as now:
+            self.assertEqual(gate.credit_shortage(), 2)
+            self.assertEqual(gate.block_size(), 65536)
+            self.assertEqual(gate.credit_shortage(), 1)
+            self.assertTrue(gate.acquire(False, 0))
+            self.assertFalse(gate.acquire(True, 0))
+            gate.release(False)
+            for _ in range(10):
+                gate.success()
+            self.assertEqual(gate.limit, 1)
+            now.return_value += 300
+            gate.success()
+            self.assertEqual(gate.limit, 2)
+            for cap in range(3, 7):
+                now.return_value += 15
+                for _ in range(8):
+                    gate.success()
+                self.assertEqual(gate.limit, cap)
+            self.assertEqual(gate.block_size(), 262144)
+
+    def test_smb_short_write_and_rejected_request_resume_at_confirmed_offset(self):
+        from app import storage
+        from unittest.mock import patch, Mock
+        from smbprotocol.exceptions import SMBException
+        busy = SMBException("Request requires 4 credits but only 1 credits are available")
+        stream = Mock()
+        data = b"head" + os.urandom(135000)
+        received = bytearray()
+        sizes = []
+        def write(buf):
+            sizes.append(len(buf))
+            if len(sizes) == 1:
+                buf = buf[:4]
+            elif len(sizes) == 2:
+                raise busy
+            elif len(sizes) == 3:
+                return 0
+            received.extend(buf)
+            return len(buf)
+        stream.write.side_effect = write
+        stream.tell.side_effect = lambda: 1024 + len(received)
+        stream.flush.side_effect = [busy, None]
+        gate = storage._Gate(6, 4)
+        with patch.object(storage, "_gate", gate), patch.object(storage.time, "sleep"), \
+                self.assertLogs("photocloud.storage", level="WARNING") as messages:
+            self.assertEqual(storage._write_smb_block(stream, data, 1024), len(data))
+        self.assertEqual(received, data)
+        self.assertEqual(sizes[2], 65536)
+        self.assertEqual(stream.flush.call_count, 2)
+        self.assertEqual(gate.used, 0)
+        self.assertIn("операция=запись загрузки", messages.output[0])
+        self.assertIn("сброс буфера загрузки", messages.output[-1])
+
+    def test_smb_never_replays_unknown_or_advanced_write(self):
+        from app import storage
+        from unittest.mock import patch, Mock
+        from smbprotocol.exceptions import SMBException
+        for error in (TimeoutError(), SMBException("Request requires 1 credits but only 0 credits are available")):
+            stream = Mock()
+            stream.write.side_effect = error
+            stream.tell.return_value = 2
+            with patch.object(storage, "_gate", storage._Gate(6, 4)):
+                with self.assertRaises(type(error)):
+                    storage._write_smb_block(stream, b"data", 0)
+            stream.write.assert_called_once_with(b"data")
+            stream.flush.assert_not_called()
+
     def test_smb_upload_retries_start_but_does_not_replay_failed_write(self):
         from unittest.mock import Mock, patch
         from app import storage
