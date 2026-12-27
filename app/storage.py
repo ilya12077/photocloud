@@ -160,10 +160,14 @@ class LocalStorage:
 
     skipped = 0          # папок, которые не прочитались при последнем обходе
 
+    index_checkpoint = None
+
     def walk(self) -> Iterator[Item]:
         stack = [("", self.root)]
         self.skipped = 0
         while stack:
+            if self.index_checkpoint:
+                self.index_checkpoint()
             prefix, d = stack.pop()
             try:
                 it = os.scandir(d)
@@ -503,6 +507,8 @@ class SMBStorage:
 
     skipped = 0          # папок, которые не прочитались при последнем обходе
 
+    index_checkpoint = None
+
     def walk(self) -> Iterator[Item]:
         # собираем список целиком внутри _retry, чтобы переподключение было атомарным
         def run() -> list[Item]:
@@ -510,6 +516,8 @@ class SMBStorage:
             stack = [("", self.base)]
             self.skipped = 0
             while stack:
+                if self.index_checkpoint:
+                    self.index_checkpoint()
                 prefix, d = stack.pop()
                 try:
                     entries = _gated(lambda: list(self._smb.scandir(d, **self._creds)))

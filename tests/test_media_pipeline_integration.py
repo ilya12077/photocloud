@@ -15,7 +15,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import HTTPException
 from PIL import Image, UnidentifiedImageError
@@ -259,7 +259,7 @@ class MediaPipelineIntegrationTests(unittest.TestCase):
         def watch_once():
             sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
             watch = production_function("app/main.py", "_pc_watch", globals_=dict(
-                asyncio=SimpleNamespace(sleep=sleep), PC=self.pc, library=self.library,
+                asyncio=SimpleNamespace(sleep=sleep), PC=self.pc, library=self.library, processing=self.queue,
                 storage=self.storage, db=self.db, archive_scan=gate,
                 S=SimpleNamespace(index_ttl=600), run_in_threadpool=thread,
                 _refresh_pending_catalogue=AsyncMock(return_value=[]),
@@ -271,7 +271,8 @@ class MediaPipelineIntegrationTests(unittest.TestCase):
             if self.library._thread:
                 self.library._thread.join(5)
                 self.assertFalse(self.library._thread.is_alive())
-            self.drain()
+            if not self.queue.uploading():
+                self.drain()
 
         generation = self.library.built_at
         self.photo("event.jpg")
@@ -280,6 +281,14 @@ class MediaPipelineIntegrationTests(unittest.TestCase):
         watch_once()
         self.assertEqual(self.library.built_at, generation, "debounce must defer the scan")
         gate.note(now=time.monotonic()-21)
+        self.queue.upload_grace = 0
+        self.queue.begin_foreground(upload=True)
+        try:
+            with patch.object(self.library, "start_build", wraps=self.library.start_build) as start:
+                watch_once()
+                start.assert_not_called()
+        finally:
+            self.queue.end_foreground(upload=True)
         watch_once()
         watch_once()  # after index publication, queue its heavy tasks
         self.assertEqual(self.library.view(None).count, 2)

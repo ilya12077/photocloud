@@ -164,3 +164,78 @@ class AutomaticThumbnailTests(unittest.TestCase):
             self.assertEqual(results, [False])
         finally:
             queue.end_foreground()
+
+    def test_index_yields_between_directories_and_resumes_after_last_upload(self):
+        from app.storage import LocalStorage
+        queue = ProcessingQueue()
+        queue.upload_grace = .15
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "Album").mkdir()
+            (Path(root) / "Album" / "inside.jpg").touch()
+            (Path(root) / "outside.jpg").touch()
+            storage = LocalStorage(root)
+            reached = threading.Event()
+            def checkpoint():
+                reached.set()
+                queue.index_checkpoint()
+            storage.index_checkpoint = checkpoint
+            entries = storage.walk()
+            self.assertEqual(next(entries)[0], "outside.jpg")
+            reached.clear()
+            queue.begin_foreground(upload=True)
+            queue.begin_foreground(upload=True)
+            completed = threading.Event()
+            rest = []
+            def scan():
+                rest.extend(entries)
+                completed.set()
+            threading.Thread(target=scan, daemon=True).start()
+            self.assertTrue(reached.wait(2))
+            queue.end_foreground(upload=True)
+            self.assertFalse(completed.wait(.2))
+            queue.end_foreground(upload=True)
+            self.assertFalse(completed.wait(.05))
+            self.assertTrue(completed.wait(2))
+            self.assertEqual([entry[0] for entry in rest], ["Album/inside.jpg"])
+
+    def test_viewers_do_not_pause_index_but_uploads_pause_background_jobs(self):
+        queue = ProcessingQueue()
+        queue.upload_grace = .15
+        queue.begin_foreground()
+        try:
+            self.assertFalse(queue.uploading())
+            done = threading.Event()
+            threading.Thread(target=lambda: (queue.index_checkpoint(), done.set()), daemon=True).start()
+            self.assertTrue(done.wait(2))
+        finally:
+            queue.end_foreground()
+        queue.begin_foreground(upload=True)
+        started = threading.Event()
+        queue.submit("preview", started.set)
+        self.assertFalse(started.wait(.05))
+        queue.end_foreground(upload=True)
+        self.assertFalse(started.wait(.05))
+        self.assertTrue(started.wait(2))
+
+    def test_android_chunk_has_priority_without_extending_login_even_on_disconnect(self):
+        import asyncio
+        queue = ProcessingQueue()
+        session = SimpleNamespace(user="admin")
+        sessions = Mock()
+        sessions.get.return_value = session
+        env = dict(processing=queue, COOKIE="session", sessions=sessions,
+                   users=SimpleNamespace(role=lambda _: "admin"), S=SimpleNamespace(require_proxy=False))
+        authenticate = production_function("app/main.py", "require_user", globals_=env)
+        guard = production_function("app/main.py", "__call__", owner="Guard", globals_=env)
+        async def handler(scope, receive, send):
+            request = SimpleNamespace(scope=scope, cookies={"session": "token"},
+                                      method="POST", headers={"x-poll": "1"})
+            await authenticate(request)
+            sessions.get.assert_called_once_with("token", touch=False)
+            self.assertEqual(queue.transfers, 1)
+            raise ConnectionError("disconnected")
+        with self.assertRaises(ConnectionError):
+            asyncio.run(guard(SimpleNamespace(app=handler),
+                              {"type":"http", "path":"/api/upload/abc/chunk"}, None, None))
+        self.assertEqual((queue.foreground, queue.transfers), (0, 0))
+        self.assertTrue(queue.uploading())

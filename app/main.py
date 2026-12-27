@@ -86,6 +86,7 @@ library = Library(S.tz, S.meta_threads, db)
 processing = ProcessingQueue()
 library.background_submit = processing.submit
 library.background_checkpoint = processing.checkpoint
+library.index_checkpoint = storage.index_checkpoint = processing.index_checkpoint
 FFMPEG = video.find_ffmpeg(S.ffmpeg)
 TRANSCODE = bool(S.transcode and FFMPEG and transcode.has_x264(FFMPEG))
 transcoder = transcode.Transcoder(LRUBytes(S.transcode_cache_mb * 1024 * 1024), S.transcode_slots)
@@ -230,7 +231,7 @@ class Guard:
         finally:
             # ASGI scope covers the whole streamed response, including disconnects.
             if scope.pop("photocloud.foreground", False):
-                processing.end_foreground()
+                processing.end_foreground(upload=scope.pop("photocloud.transfer", False))
 
 
 @contextlib.asynccontextmanager
@@ -285,12 +286,17 @@ async def require_user(request: Request) -> Session:
     path = request.scope["path"]
     interactive = (path == "/api/library" or path.startswith(
         ("/img/", "/vid/", "/api/info/", "/api/download/zip/")))
+    transfer = False
     if role == "admin" and path.startswith("/api/upload/"):
-        interactive = path.rsplit("/", 1)[-1] in {"check", "start", "chunk", "finish", "thumb", "media"}
-    if (interactive and request.headers.get("x-poll") != "1"
+        action = path.rsplit("/", 1)[-1]
+        # Android uses X-Poll even for real uploads to preserve the idle logout.
+        transfer = request.method == "POST" and action in {"check", "start", "chunk", "finish"}
+        interactive = action in {"thumb", "media"}
+    if ((transfer or (interactive and request.headers.get("x-poll") != "1"))
             and not request.scope.get("photocloud.foreground")):
-        processing.begin_foreground()
+        processing.begin_foreground(upload=transfer)
         request.scope["photocloud.foreground"] = True
+        request.scope["photocloud.transfer"] = transfer
     s.role = role  # type: ignore[attr-defined]
     s.sid = sessions.sid(token)  # type: ignore[attr-defined]
     return s
@@ -1014,6 +1020,7 @@ async def _pc_watch() -> None:
             up = await PC.is_up()
             if up:
                 PC.wake_at = 0
+            if up and not processing.uploading():
                 try:
                     pending = await _refresh_pending_catalogue()
                     _queue_upload_previews(pending)
@@ -1025,7 +1032,7 @@ async def _pc_watch() -> None:
                 # Во время массовых изменений ждём короткую паузу: один полный обход
                 # вместо десятков одновременных с записью событий и удалением.
                 defer = dirty and bool(library.by_id) and archive_scan.waiting()
-                if not defer and (PC.revived or dirty or library.stale(S.index_ttl)):
+                if not defer and not processing.uploading() and (PC.revived or dirty or library.stale(S.index_ttl)):
                     if library.start_build(storage, _index_error):
                         archive_scan.reset()
                         PC.revived = False
@@ -1037,7 +1044,7 @@ async def _pc_watch() -> None:
             log.exception("фоновая проверка компьютера")
         try:
             _backup_stale_check()
-            if PC.up:
+            if PC.up and not processing.uploading():
                 await run_in_threadpool(_verify_tick)
         except Exception:  # noqa: BLE001
             log.exception("проверка клиентов бэкапа")
@@ -3354,8 +3361,8 @@ def _auto_thumbs_tick():
 
 
 def _background_index_tick():
-    # The directory listing runs independently; all heavy work shares the queue.
-    if not PC.up or library.state != "ready":
+    # Leave new work for the next tick during a transfer.
+    if processing.uploading() or not PC.up or library.state != "ready":
         return
     sig = library.built_at
     if _thumb_pass.get("index-work") != sig:

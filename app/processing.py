@@ -7,6 +7,7 @@ import asyncio
 from collections import deque
 import logging
 import threading
+import time
 
 log = logging.getLogger(__name__)
 
@@ -20,6 +21,8 @@ class Job:
 
 
 class ProcessingQueue:
+    upload_grace = 15.0
+
     def __init__(self):
         self.mu = threading.Condition()
         self.pending = deque()
@@ -27,26 +30,48 @@ class ProcessingQueue:
         self.active = None
         self.worker = None
         self.foreground = 0
+        self.transfers = 0
+        self.resume_at = 0.0
 
-    def begin_foreground(self):
+    def begin_foreground(self, *, upload=False):
         with self.mu:
             self.foreground += 1
+            if upload:
+                self.transfers += 1
 
-    def end_foreground(self):
+    def end_foreground(self, *, upload=False):
         with self.mu:
             self.foreground -= 1
-            if not self.foreground:
+            if upload:
+                self.transfers -= 1
+                # Bridge gaps between chunks/files, but never wait on abandoned upload IDs.
+                self.resume_at = time.monotonic() + self.upload_grace
+            if upload or not self.foreground:
                 self.mu.notify_all()
 
-    def checkpoint(self, stop=None):
-        """Wait between work units. A manual stop still takes effect during a pause."""
+    def uploading(self):
         with self.mu:
-            while self.foreground and (stop is None or not stop.is_set()):
-                self.mu.wait(timeout=0.1 if stop is not None else None)
-            return stop is None or not stop.is_set()
+            return bool(self.transfers or time.monotonic() < self.resume_at)
+
+    def checkpoint(self, stop=None, *, index=False):
+        """Directory scans yield to uploads. Media jobs also yield to viewers."""
+        with self.mu:
+            while stop is None or not stop.is_set():
+                delay = self.resume_at - time.monotonic()
+                busy = self.transfers if index else self.foreground
+                if not busy and delay <= 0:
+                    return True
+                timeout = None if busy else delay
+                if stop is not None:
+                    timeout = min(timeout or 0.1, 0.1)
+                self.mu.wait(timeout)
+            return False
+
+    def index_checkpoint(self):
+        self.checkpoint(index=True)
 
     async def async_checkpoint(self):
-        while self.foreground:
+        while self.foreground or self.uploading():
             await asyncio.sleep(0.1)
 
     def submit(self, name, fn):
@@ -71,8 +96,7 @@ class ProcessingQueue:
                 if not self.pending:
                     self.worker = None
                     return
-                while self.foreground:
-                    self.mu.wait()
+                self.checkpoint()
                 name, fn, job = self.pending.popleft()
                 self.active = name
             try:

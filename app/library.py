@@ -231,6 +231,7 @@ class Library:
         self.snapshot: Path | None = None   # последний список файлов на диске; задаёт main
         self.before_publish = None    # validate confirmed upload transitions before exposing the new index
         self.on_built = None          # () -> None; после каждого сканирования
+        self.index_checkpoint = None
         self.background_checkpoint = None
         self.background_submit = None  # optional shared queue; standalone library retains old behavior
         self.info_total = self.info_done = 0
@@ -301,7 +302,7 @@ class Library:
         with self._lock:
             if self.busy():
                 return False
-            self._thread = threading.Thread(target=self._build, args=(storage, on_error),
+            self._thread = threading.Thread(target=self._run_build, args=(storage, on_error),
                                             name="index", daemon=True)
             self._thread.start()
             return True
@@ -336,6 +337,8 @@ class Library:
         photos: list[Photo] = []
         seen: set[str] = set()
         for rel, size, mtime in entries:
+            if self.index_checkpoint and len(photos) % 256 == 0:
+                self.index_checkpoint()
             folder, _, name = rel.rpartition("/")
             if folder not in folders:
                 parts = folder.split("/")
@@ -359,6 +362,8 @@ class Library:
                 p.taken = c
             photos.append(p)
             self.progress = len(photos)
+        if self.index_checkpoint:
+            self.index_checkpoint()
         return photos, folder_list
 
     # ------------------------------------------------------------ снимок списка на диске
@@ -469,6 +474,12 @@ class Library:
         return v
 
     # ------------------------------------------------------------ сборка
+
+    def _run_build(self, storage, on_error):
+        # A queued rescan must not mark the previous complete snapshot as partial.
+        if self.index_checkpoint:
+            self.index_checkpoint()
+        self._build(storage, on_error)
 
     def _build(self, storage, on_error) -> None:
         from .storage import is_connection_error
