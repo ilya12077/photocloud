@@ -1221,38 +1221,29 @@ document.addEventListener('click', (e) => { if (!$('menu').hidden && !e.target.c
 
 function stopPoll() { clearTimeout(st.pollTimer); st.pollTimer = 0; }
 
-// Порог считаем от последней точки разворота, чтобы мелкие движения не дёргали плашку.
-let bannerAnchor = 0;
-let inGallery = false;
-function scrollBanner(full, y) {
+const DATE_IDLE_MS = 1200;
+let bannerT = 0, inGallery = false;
+function showBanner() {
   const b = $('banner');
-  const entering = full && !inGallery;
-  inGallery = full;
-  if (b.hidden) return;
-  if (!full || entering) {
-    b.classList.toggle('retracted', full && !b.querySelector(':focus-visible'));
-    bannerAnchor = y;
-    return;
-  }
-  y = clamp(y, 0, maxScroll());
-  const tucked = b.classList.contains('retracted');
-  bannerAnchor = tucked ? Math.max(bannerAnchor, y) : Math.min(bannerAnchor, y);
-  if (tucked ? bannerAnchor - y >= 10 : y - bannerAnchor >= 18) {
-    b.classList.toggle('retracted', !tucked && !b.querySelector(':focus-visible'));
-    bannerAnchor = y;
+  clearTimeout(bannerT);
+  b.classList.remove('retracted');
+  if (inGallery) {
+    // Дата успевает уйти вверх до сворачивания статуса.
+    bannerT = setTimeout(() => {
+      if (!b.querySelector(':focus-visible')) b.classList.add('retracted');
+    }, DATE_IDLE_MS + 600);
   }
 }
 
 function banner(text, btnText, onClick, bad, kind = 'done') {
   const b = $('banner');
-  if (!text) { b.hidden = true; return; }
+  if (!text) { clearTimeout(bannerT); b.hidden = true; return; }
   if (bad) kind = 'bad';
   // Новое сообщение показываем сразу. Обновление счётчика не меняет видимость.
   const btn = $('banner-btn');
   const newAction = btnText && (btn.hidden || btn.textContent !== btnText);
   if (b.hidden || newAction || b.dataset.kind !== kind || (kind !== 'busy' && $('banner-text').textContent !== text)) {
-    b.classList.remove('retracted');
-    bannerAnchor = window.scrollY;
+    showBanner();
   }
   b.dataset.kind = kind;
   b.hidden = false; b.classList.toggle('bad', !!bad);
@@ -1743,6 +1734,7 @@ function draw(force, tiles) {
   if ($('main').hidden || !st.lib) return;
   if (force) gridPrefetchSoon();
   const y = window.scrollY, gt = gridTop(), vh = window.innerHeight;
+  const moved = y !== L.lastY;
   L.lastY = y;
   // картинки грузим прямо во время прокрутки; пауза только пока тащат ползунок по датам
   // (там за кадр пролетают тысячи строк, и запросы были бы впустую)
@@ -1768,8 +1760,14 @@ function draw(force, tiles) {
     if (r.bottom < -vh * 0.5 || r.top > vh * 1.5) cancelImgs(node);
   }
   const full = L.rows.length > 0 && y > 1 && y >= gt - 20;
-  scrollBanner(full, y);
-  pill(a, full);
+  // Обновление сетки без прокрутки не должно заново запускать таймеры.
+  if (moved || full !== inGallery) {
+    inGallery = full;
+    if (!$('banner').hidden) showBanner();
+    pill(a, full);
+  } else if (st.sort === 'name') {
+    $('pill').classList.add('retracted');
+  }
 }
 
 function buildRow(r, tiles) {
@@ -2372,7 +2370,7 @@ function pill(rowIdx, full) {
   if (!r) return;
   const label = monthName(r.month);
   if (date.textContent !== label) date.textContent = label;
-  pillT = setTimeout(() => date.classList.add('retracted'), 1200);
+  pillT = setTimeout(() => date.classList.add('retracted'), DATE_IDLE_MS);
 }
 
 // ================================================================== ползунок по датам

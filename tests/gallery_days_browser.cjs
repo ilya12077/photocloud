@@ -105,37 +105,33 @@ const assert=require('node:assert/strict');
  await phone.waitForFunction(()=>L.lastY===scrollY);
  assert(await notice.isVisible());
  assert(await phone.locator('#pill').isHidden());
- await phone.evaluate(y=>scrollTo(0,y),edge);
- await phone.waitForFunction(()=>$('banner').classList.contains('retracted'));
- await phone.evaluate(y=>scrollTo(0,y),edge+100);
- await phone.waitForFunction(()=>getComputedStyle($('banner')).visibility==='hidden');
- await phone.evaluate(()=>{busyBanner(indexBanner({v:1,progress:12346,total:44346}));scrollBy(0,-3);});
- await phone.waitForFunction(y=>scrollY===y,edge+97);
- assert(await notice.isHidden());
- assert(await phone.locator('#pill').isVisible());
- await phone.waitForFunction(()=>Math.abs($('pill').getBoundingClientRect().top-galleryHeader.getBoundingClientRect().bottom-9)<1);
- await phone.evaluate(()=>scrollBy(0,-50));
- await phone.waitForFunction(()=>getComputedStyle($('banner')).opacity==='1');
- assert.match(await notice.innerText(),/12.346/);
- assert.equal(await phone.evaluate(()=>gridTop()),gridY);
- // The status stays above the month, even after a quick scroll reversal.
- const checkGap=()=>phone.waitForFunction(()=>{
+ const checkStack=()=>phone.waitForFunction(()=>{
    const date=$('pill').getBoundingClientRect(), tip=$('banner').getBoundingClientRect();
-   return !$('pill').classList.contains('retracted') && !$('banner').classList.contains('retracted') &&
+   return getComputedStyle($('pill')).opacity==='1' && getComputedStyle($('banner')).opacity==='1' &&
      tip.height>0 && Math.abs(date.top-tip.bottom-12)<1;
  });
- await checkGap();
+ for (const y of [edge+100,edge+50]) {
+   await phone.evaluate(y=>scrollTo(0,y),y);
+   await checkStack();
+   await phone.waitForFunction(()=>getComputedStyle($('pill')).visibility==='hidden');
+   assert(await notice.isVisible());
+   await phone.waitForFunction(()=>getComputedStyle($('banner')).visibility==='hidden');
+   assert.equal(await phone.evaluate(()=>gridTop()),gridY);
+   await phone.evaluate(()=>{busyBanner(indexBanner({v:1,progress:12346,total:44346}));draw(false);});
+   assert(await phone.evaluate(()=>$('banner').classList.contains('retracted')));
+ }
  await phone.evaluate(()=>scrollBy(0,40));
- await phone.waitForFunction(()=>$('banner').classList.contains('retracted'));
+ await checkStack();
+ assert.match(await notice.innerText(),/12.346/);
  await phone.evaluate(()=>scrollBy(0,-35));
+ await phone.waitForFunction(()=>getComputedStyle($('banner')).visibility==='hidden');
+ await phone.evaluate(()=>scrollTo(0,0));
  await phone.waitForFunction(()=>getComputedStyle($('banner')).opacity==='1');
- await checkGap();
- await phone.waitForFunction(()=>getComputedStyle($('pill')).visibility==='hidden');
- assert(await phone.evaluate(()=>$('pill').getBoundingClientRect().bottom <= $('pill').parentElement.getBoundingClientRect().top));
- await phone.waitForFunction(()=>$('banner').getBoundingClientRect().top-galleryHeader.getBoundingClientRect().bottom<=12);
- assert.equal(await phone.evaluate(()=>gridTop()),gridY);
- await phone.evaluate(()=>scrollBy(0,80));
- await phone.waitForFunction(()=>$('banner').classList.contains('retracted'));
+ await phone.waitForTimeout(2100);
+ assert(await notice.isVisible());
+ await phone.evaluate(y=>scrollTo(0,y),edge+80);
+ await checkStack();
+ await phone.waitForFunction(()=>getComputedStyle($('banner')).visibility==='hidden');
  await phone.evaluate(()=>banner('Ошибка', 'Повторить', ()=>false, true));
  await phone.waitForFunction(()=>getComputedStyle($('banner')).opacity==='1');
  assert(await phone.locator('#banner-btn').isVisible());
