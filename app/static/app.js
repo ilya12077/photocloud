@@ -1223,14 +1223,22 @@ function stopPoll() { clearTimeout(st.pollTimer); st.pollTimer = 0; }
 
 // Порог считаем от последней точки разворота, чтобы мелкие движения не дёргали плашку.
 let bannerAnchor = 0;
-function scrollBanner() {
+let inGallery = false;
+function scrollBanner(full, y) {
   const b = $('banner');
+  const entering = full && !inGallery;
+  inGallery = full;
   if (b.hidden) return;
-  const y = clamp(window.scrollY, 0, maxScroll());
+  if (!full || entering) {
+    b.classList.toggle('retracted', full && !b.querySelector(':focus-visible'));
+    bannerAnchor = y;
+    return;
+  }
+  y = clamp(y, 0, maxScroll());
   const tucked = b.classList.contains('retracted');
   bannerAnchor = tucked ? Math.max(bannerAnchor, y) : Math.min(bannerAnchor, y);
-  if (y <= 1 || (tucked ? bannerAnchor - y >= 10 : y - bannerAnchor >= 18)) {
-    b.classList.toggle('retracted', y > 1 && !tucked && !b.querySelector(':focus-visible'));
+  if (tucked ? bannerAnchor - y >= 10 : y - bannerAnchor >= 18) {
+    b.classList.toggle('retracted', !tucked && !b.querySelector(':focus-visible'));
     bannerAnchor = y;
   }
 }
@@ -1240,14 +1248,15 @@ function banner(text, btnText, onClick, bad, kind = 'done') {
   if (!text) { b.hidden = true; return; }
   if (bad) kind = 'bad';
   // Новое сообщение показываем сразу. Обновление счётчика не меняет видимость.
-  if (b.hidden || b.dataset.kind !== kind || (kind !== 'busy' && $('banner-text').textContent !== text)) {
+  const btn = $('banner-btn');
+  const newAction = btnText && (btn.hidden || btn.textContent !== btnText);
+  if (b.hidden || newAction || b.dataset.kind !== kind || (kind !== 'busy' && $('banner-text').textContent !== text)) {
     b.classList.remove('retracted');
     bannerAnchor = window.scrollY;
   }
   b.dataset.kind = kind;
   b.hidden = false; b.classList.toggle('bad', !!bad);
   if ($('banner-text').textContent !== text) $('banner-text').textContent = text;
-  const btn = $('banner-btn');
   if (btnText) {
     btn.hidden = false; btn.textContent = btnText; btn.disabled = false;
     // после нажатия — сразу свежее состояние с сервера (надпись меняется сразу, а не при
@@ -1758,7 +1767,9 @@ function draw(force, tiles) {
     const r = node.getBoundingClientRect();
     if (r.bottom < -vh * 0.5 || r.top > vh * 1.5) cancelImgs(node);
   }
-  pill(a);
+  const full = L.rows.length > 0 && y > 1 && y >= gt - 20;
+  scrollBanner(full, y);
+  pill(a, full);
 }
 
 function buildRow(r, tiles) {
@@ -1930,7 +1941,6 @@ window.addEventListener('pagehide', savePlace);
 document.addEventListener('visibilitychange', () => { if (document.hidden) savePlace(); });
 
 window.addEventListener('scroll', () => {
-  scrollBanner();
   if (!placeT) placeT = setTimeout(savePlace, 400);
   gridPrefetchSoon();
   if (rafPending) return; rafPending = true;
@@ -2354,12 +2364,15 @@ $('grid').addEventListener('contextmenu', (e) => { if (e.target.closest('.tile')
 
 // плашка с текущим месяцем при прокрутке
 let pillT = 0;
-function pill(rowIdx) {
-  if (st.sort === 'name' || !L.rows.length) { $('pill').hidden = true; return; }
-  const r = L.rows[Math.min(rowIdx + 1, L.rows.length - 1)];
-  if (!r || window.scrollY < gridTop() - 20) { $('pill').hidden = true; return; }
-  $('pill').textContent = monthName(r.month); $('pill').hidden = false;
-  clearTimeout(pillT); pillT = setTimeout(() => { $('pill').hidden = true; }, 1200);
+function pill(rowIdx, full) {
+  const date = $('pill');
+  clearTimeout(pillT);
+  const r = full && st.sort !== 'name' && L.rows[Math.min(rowIdx + 1, L.rows.length - 1)];
+  date.classList.toggle('retracted', !r);
+  if (!r) return;
+  const label = monthName(r.month);
+  if (date.textContent !== label) date.textContent = label;
+  pillT = setTimeout(() => date.classList.add('retracted'), 1200);
 }
 
 // ================================================================== ползунок по датам
