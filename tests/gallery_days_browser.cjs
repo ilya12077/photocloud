@@ -100,6 +100,55 @@ const assert=require('node:assert/strict');
      })), 'Mobile controls overflow at '+width);
  }
  await phone.close();
+ // Hold real viewer responses independently so sequential requests cannot pass.
+ const viewer=await browser.newPage({storageState:await page.context().storageState()});
+ viewer.on('pageerror',e=>errors.push(String(e)));
+ await viewer.goto(base);
+ await viewer.waitForFunction(()=>st.list.length===78 && st.pc==='up');
+ for(const [i,first] of ['p','o','failure','swipe'].entries()){
+   const id=await viewer.evaluate(i=>st.list[i][0],i);
+   const routes=new Map(), counts={p:0,o:0};
+   const pattern=new RegExp('/img/([po])/'+id+'(?:[?]|$)');
+   let ready;
+   const both=new Promise(resolve=>{ready=resolve});
+   await viewer.route(pattern,route=>{
+     const kind=new URL(route.request().url()).pathname.split('/')[2];
+     counts[kind]++;
+     routes.set(kind,route);
+     if(routes.size===2)ready();
+   });
+   await viewer.evaluate(i=>openViewer(i),i);
+   let deadline;
+   try {
+     await Promise.race([both,new Promise((_,reject)=>{
+       deadline=setTimeout(()=>reject(new Error('Missing parallel requests '+JSON.stringify(counts))),10000);
+     })]);
+   } finally {clearTimeout(deadline);}
+   assert(await viewer.evaluate(()=>VZ.shown===RANK.q));
+   if(first==='swipe'){
+     assert(await viewer.evaluate(i=>{
+       const loads=V.loads.slice();
+       show(i+1);
+       return loads.length===2 && loads.every(l=>l.ctl.signal.aborted);
+     },i));
+     await Promise.all([...routes.values()].map(r=>r.abort()));
+   }else if(first==='o'){
+     await viewer.evaluate(()=>goOriginal());
+     await routes.get('o').continue();
+     await viewer.waitForFunction(()=>VZ.shown===RANK.o);
+     await routes.get('p').abort();
+   }else{
+     if(first==='failure')await routes.get('o').abort();
+     await routes.get('p').continue();
+     await viewer.waitForFunction(()=>VZ.shown===RANK.p);
+     if(first==='p')await routes.get('o').continue();
+   }
+   await viewer.waitForFunction(()=>!V.loads.length);
+   if(first!=='swipe')assert.equal(await viewer.evaluate(()=>VZ.shown===RANK.o),first!=='failure');
+   assert.deepEqual(counts,{p:1,o:1});
+   await viewer.unroute(pattern);
+ }
+ await viewer.close();
  const results=[];
  for(const width of [390,768,1100]){
   await page.setViewportSize({width,height:850});

@@ -1436,7 +1436,7 @@ function thumbKind() {
   if (px <= Z.sizes.t * 1.15) return 't';
   return 'm';
 }
-// на весь экран: быстрое превью 720 -> 2048 -> сразу следом оригинал
+// на весь экран: быстрое превью 720, затем 2048 и оригинал параллельно
 const previewKind = () => 'p';
 
 // ================================================================== отрисовка: шапка, папки
@@ -2595,7 +2595,7 @@ function show(i) {
   $('v-dl').href = origUrl(ph, true); $('v-dl').setAttribute('download', ph[2]);
   const low = $('v-low'), hi = $('v-img');
   stopVideo();
-  resetZoom(false); VZ.shown = 0; VZ.want = ''; VZ.zoomedOnce = false;
+  resetZoom(false); VZ.shown = 0; VZ.zoomedOnce = false;
   cancelLoads();
   const liveVid = setupLive(ph);
   $('v-note').hidden = !(ph[6] & F_NOPLAY);
@@ -2613,24 +2613,20 @@ function show(i) {
     $('v-spin').hidden = true;
     prefetchInfo(ph, tok);
   } else {
-    // Загрузка по ступеням, строго по очереди (на медленном канале параллельные
-    // загрузки только мешают друг другу):
-    //   1) быстрая сильно сжатая версия (~20–40 КБ) — фото видно почти сразу;
-    //   2) у живого фото — ролик (он и так закрывает фото, пока играет);
-    //   3) полная версия 2048 — сервер готовит её заранее вместе с быстрой, из того же декода;
-    //   4) соседние фото (быстрые версии).
-    // Начали увеличивать — всё недогруженное обрывается и сразу грузится оригинал (goOriginal).
-    $('v-spin').hidden = pcOff;
+    // Сначала быстрое превью. У живого фото сохраняем приоритет ролика.
+    $('v-spin').hidden = false;
     const full = previewKind();
     loadStep(ph, tok, 'q', `&n=${full}`).then(() => {
       if (tok !== V.token) return;
-      // сразу за 2048 грузим оригинал (и на телефоне, и на компьютере) — не дожидаясь увеличения
-      const rest = () => {
-        if (VZ.zoomedOnce) return;
-        loadStep(ph, tok, full, '')
-          .then(() => { if (tok === V.token) prefetchInfo(ph, tok); })
-          .then(() => (!VZ.zoomedOnce && tok === V.token && canOriginal(ph) ? (VZ.want = 'o', loadStep(ph, tok, 'o', '')) : null))
-          .then(() => { if (tok === V.token && !VZ.zoomedOnce) prefetchNear(i, tok); });
+      const rest = async () => {
+        if (tok !== V.token || VZ.zoomedOnce) return;
+        // Не ждём загрузки и декодирования 2048 перед запросом оригинала.
+        const preview = loadStep(ph, tok, full, '');
+        const original = canOriginal(ph) ? loadStep(ph, tok, 'o', '') : null;
+        await preview;
+        if (tok === V.token) prefetchInfo(ph, tok);
+        await original;
+        if (tok === V.token && !VZ.zoomedOnce) prefetchNear(i, tok);
       };
       if (liveVid) playLive(liveVid, tok, rest); else rest();
     });
@@ -2645,7 +2641,7 @@ const RANK = { q: 1, e: 2, p: 3, o: 4 };
 function cancelLoads() {
   // фото пролистали / начали увеличивать — недогруженные версии и предзагрузка больше не
   // нужны. fetch + AbortController рвёт соединение надёжно (у new Image() — не всегда).
-  for (const c of V.loads) c.abort();
+  for (const {ctl} of V.loads) ctl.abort();
   V.loads = [];
   if (V.ctl) { V.ctl.abort(); V.ctl = null; }
 }
@@ -2656,7 +2652,7 @@ let shownBlob = '';
 async function loadStep(ph, tok, kind, extra) {
   if (tok !== V.token) return false;
   const ctl = new AbortController();
-  V.loads.push(ctl);
+  V.loads.push({ctl, kind});
   const url = (kind === 'o' ? origUrl(ph, false) : imgUrl(kind, ph)) + extra;
   let blobUrl = '';
   try {
@@ -2665,22 +2661,26 @@ async function loadStep(ph, tok, kind, extra) {
     blobUrl = URL.createObjectURL(await r.blob());
     const im = new Image(); im.src = blobUrl;
     await im.decode();                                   // показываем уже раскодированное — без мигания
-    if (tok !== V.token || RANK[kind] <= VZ.shown) { URL.revokeObjectURL(blobUrl); return true; }
+    if (ctl.signal.aborted || tok !== V.token || RANK[kind] <= VZ.shown) { URL.revokeObjectURL(blobUrl); return true; }
     const hi = $('v-img');
     hi.src = blobUrl; hi.classList.add('ok'); VZ.shown = RANK[kind];
     if (shownBlob) URL.revokeObjectURL(shownBlob);
     shownBlob = blobUrl;
     setLabel();
-    if (kind === 'o') preloadOrigClip(ph, tok);
+    if (kind === 'o') {
+      // Прерываем превью только после успешного декодирования оригинала.
+      for (const load of V.loads) if (load.kind !== 'o') load.ctl.abort();
+      preloadOrigClip(ph, tok);
+    }
     $('v-spin').hidden = true;
     setTimeout(() => { if (tok === V.token) $('v-low').style.visibility = 'hidden'; }, 200);
     return true;
   } catch (_) {
     if (blobUrl) URL.revokeObjectURL(blobUrl);
-    if (tok === V.token && kind !== 'q' && !ctl.signal.aborted) $('v-spin').hidden = true;
     return false;
   } finally {
-    V.loads = V.loads.filter((c) => c !== ctl);
+    V.loads = V.loads.filter(load => load.ctl !== ctl);
+    if (tok === V.token && kind !== 'q' && !V.loads.length) $('v-spin').hidden = true;
   }
 }
 
@@ -3128,7 +3128,7 @@ $('v-next').addEventListener('click', () => show(V.i + 1));
 // Щипок / растяжение, двойное касание (телефон), колесо мыши, Ctrl+колесо (жест трекпада), перетаскивание.
 // Свайпы влево/вправо/вниз работают только при обычном масштабе.
 
-const VZ = { s: 1, tx: 0, ty: 0, pinch: null, pan: null, moved: false, shown: 0, want: '' };
+const VZ = { s: 1, tx: 0, ty: 0, pinch: null, pan: null, moved: false, shown: 0 };
 const MAX_ZOOM = 8;
 const stage = $('v-stage'), zoomEl = $('v-zoom');
 
@@ -3189,9 +3189,9 @@ function goOriginal() {
   if (!ph || VZ.zoomedOnce || (ph[6] & F_VIDEO)) return;
   VZ.zoomedOnce = true;
   const want = canOriginal(ph) ? 'o' : 'p';
-  if (VZ.want === want) return;                  // уже грузится (на компьютере оригинал идёт сразу)
+  if (V.loads.some(load => load.kind === want)) return;
   cancelLoads(); setLabel();
-  if (RANK[want] > VZ.shown) { VZ.want = want; loadStep(ph, V.token, want, ''); }
+  if (RANK[want] > VZ.shown) loadStep(ph, V.token, want, '');
 }
 
 const tdist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
