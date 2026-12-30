@@ -19,7 +19,7 @@ const assert=require('node:assert/strict');
    {v:1,progress:12345,total:44346}, {v:1,progress:4,total:4,total_exact:true},
    {progress:5}, {v:1,progress:6,total:5}, {v:1,progress:null}
  ].map(ix=>indexBanner(ix).replace(/\s/g,' '))),[
-   'Обновляю список… 12 345 из ≈44 346','Обновляю список… 4 из 4',
+   'Обновляю список… 12 345 из 44 346','Обновляю список… 4 из 4',
    'Сканирую папки… найдено 5','Обновляю список… найдено 6','Обновляю список…'
  ]);
  const poll={headers:{'X-Poll':'1'}};

@@ -1264,7 +1264,7 @@ function indexBanner(ix) {
   if (ix.progress == null) return title;
   const n = ix.progress.toLocaleString('ru');
   if (!ix.total || ix.progress > ix.total) return `${title} найдено ${n}`;
-  return `${title} ${n} из ${ix.total_exact ? '' : '≈'}${ix.total.toLocaleString('ru')}`;
+  return `${title} ${n} из ${ix.total.toLocaleString('ru')}`;
 }
 
 async function poll(delay) {
