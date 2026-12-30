@@ -15,6 +15,13 @@ const assert=require('node:assert/strict');
  await page.waitForFunction(()=>st.list.length===78,null,{timeout:20000});
  assert.deepEqual(await page.evaluate(()=>[upByteSize(1000),upByteSize(1000000),upByteSize(1048576),upByteSize(1000000000),sizeStr(1024),formatBitrate(125000)]),
    ['1,0 КБ','1,0 МБ','1,0 МБ','1,00 ГБ','1,0 МБ','1 Мбит/с']);
+ assert.deepEqual(await page.evaluate(()=>[
+   {v:1,progress:12345,total:44346}, {v:1,progress:4,total:4,total_exact:true},
+   {progress:5}, {v:1,progress:6,total:5}, {v:1,progress:null}
+ ].map(ix=>indexBanner(ix).replace(/\s/g,' '))),[
+   'Обновляю список… 12 345 из ≈44 346','Обновляю список… 4 из 4',
+   'Сканирую папки… найдено 5','Обновляю список… найдено 6','Обновляю список…'
+ ]);
  const poll={headers:{'X-Poll':'1'}};
  const me=await (await page.request.get(base+'/api/me',poll)).json();
  assert(me.session_left>0);

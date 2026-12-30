@@ -1058,12 +1058,21 @@ async def status(hidden: int = 0, starred: int = 0, s: Session = Depends(require
     view = await run_in_threadpool(_view_for, s, hidden, starred)
     if pc == "up":
         PC.wake_at = 0
+    progress = library.progress if pc == "up" else view.count
+    total, exact = None, False
+    if pc == "up" and library.state == "building":
+        if user_folders(s) is None:
+            found, exact = getattr(storage, "walk_progress", None) or (progress, library.scan_complete)
+            progress = found
+            total = found if exact else len(library.by_id) or None
+        else:
+            progress = None  # не раскрываем число файлов в чужих папках
     return no_store(JSONResponse({
         "pc": pc,
         "wake_left": max(0, int(S.wake_timeout - (time.time() - PC.wake_at))) if pc == "waking" else 0,
         "wake_failed": pc == "down" and bool(PC.wake_at),
         "index": {"state": library.state, "count": view.count,
-                  "progress": library.progress if pc == "up" else view.count,
+                  "progress": progress, "total": total, "total_exact": exact,
                   "built_at": int(library.built_at), "v": view.version,
                   "info": [library.info_done, library.info_total, library.info_state],
                   "meta": [library.meta_done, library.meta_total]},

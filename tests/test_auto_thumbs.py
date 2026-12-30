@@ -165,6 +165,30 @@ class AutomaticThumbnailTests(unittest.TestCase):
         finally:
             queue.end_foreground()
 
+    def test_smb_progress_during_listing_and_retry(self):
+        from app.storage import SMBStorage
+        storage = object.__new__(SMBStorage)
+        storage.base, storage._creds = "share", {}
+        storage._retry = lambda fn: fn()
+        info = SimpleNamespace(file_attributes=0, end_of_file=42,
+                               last_write_time=SimpleNamespace(timestamp=lambda: 1))
+        def scan(*args, **kwargs):
+            self.assertEqual(storage.walk_progress, (0, False))
+            for name in ("a.jpg", "skip.txt"):
+                yield SimpleNamespace(name=name, smb_info=info, is_dir=lambda: False)
+            self.assertEqual(storage.walk_progress, (1, False))
+            yield SimpleNamespace(name="b.mp4", smb_info=info, is_dir=lambda: False)
+        storage._smb = SimpleNamespace(scandir=scan)
+        def retry(fn, **kwargs):
+            fn()
+            return fn()
+        with patch("app.storage._gated", retry):
+            files = storage.walk()
+            self.assertEqual(next(files)[0], "a.jpg")
+            self.assertEqual(storage.walk_progress, (2, True))
+            self.assertEqual(list(files), [("b.mp4", 42, 1)])
+            self.assertIsNone(storage.walk_progress)
+
     def test_index_yields_between_directories_and_resumes_after_last_upload(self):
         from app.storage import LocalStorage
         queue = ProcessingQueue()

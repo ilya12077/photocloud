@@ -577,46 +577,65 @@ class SMBStorage:
 
     index_checkpoint = None
 
+    # Число найденных медиа и признак завершённого обхода для /api/status.
+    walk_progress = None
+
     def walk(self) -> Iterator[Item]:
         # собираем список целиком внутри _retry, чтобы переподключение было атомарным
         def run() -> list[Item]:
             out: list[Item] = []
+            self.walk_progress = (0, False)
             stack = [("", self.base)]
             self.skipped = 0
             while stack:
                 if self.index_checkpoint:
                     self.index_checkpoint()
                 prefix, d = stack.pop()
+                # Повтор чтения папки не должен дублировать файлы и подпапки.
+                def read_directory():
+                    files, children = [], []
+                    self.walk_progress = (len(out), False)
+                    for e in self._smb.scandir(d, **self._creds):
+                        if _skip(e.name):
+                            continue
+                        if not prefix and e.name.lower() == RESTORED.lower():
+                            continue                  # восстановленные копии — не в галерею и не в бэкап
+                        info = e.smb_info
+                        attrs = info.file_attributes
+                        # точки повторной обработки (junction/symlink) пропускаем:
+                        # они могут вести за пределы шары на стороне Windows
+                        if attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SYSTEM):
+                            continue
+                        rel = f"{prefix}/{e.name}" if prefix else e.name
+                        if e.is_dir():
+                            children.append((rel, f"{d}\\{e.name}"))
+                        elif _is_media(e.name) and not attrs & FILE_ATTRIBUTE_HIDDEN:
+                            mtime = info.last_write_time.timestamp()
+                            files.append((rel, int(info.end_of_file), mtime))
+                            self.walk_progress = (len(out) + len(files), False)
+                    return files, children
+
                 try:
-                    entries = _gated(lambda: list(self._smb.scandir(d, **self._creds)), operation="обход папок")
+                    files, children = _gated(read_directory, operation="обход папок")
                 except OSError as e:
                     # корень шары недоступен (нет шары, нет прав, лимит подключений) — это ошибка
                     # индексации целиком; недоступная подпапка — просто пропускаем её
                     if not prefix or not _not_connection_error(e) or _ntstatus(e) == NT_REQUEST_NOT_ACCEPTED:
                         raise
                     log.warning("scandir %s: %s", prefix, type(e).__name__)
+                    self.walk_progress = (len(out), False)
                     self.skipped += 1
                     continue
-                for e in entries:
-                    if _skip(e.name):
-                        continue
-                    if not prefix and e.name.lower() == RESTORED.lower():
-                        continue                  # восстановленные копии — не в галерею и не в бэкап
-                    info = e.smb_info
-                    attrs = info.file_attributes
-                    # точки повторной обработки (junction/symlink) пропускаем:
-                    # они могут вести за пределы шары на стороне Windows
-                    if attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SYSTEM):
-                        continue
-                    rel = f"{prefix}/{e.name}" if prefix else e.name
-                    if e.is_dir():
-                        stack.append((rel, f"{d}\\{e.name}"))
-                    elif _is_media(e.name) and not attrs & FILE_ATTRIBUTE_HIDDEN:
-                        mtime = info.last_write_time.timestamp()
-                        out.append((rel, int(info.end_of_file), mtime))
+                out.extend(files)
+                stack.extend(children)
             return out
 
-        yield from self._retry(run)
+        try:
+            entries = self._retry(run)
+            self.walk_progress = (len(entries), True)
+            yield from entries
+        finally:
+            self.walk_progress = None
 
     def open(self, rel: str) -> BinaryIO:
         path = self.base + "\\" + "\\".join(_check_rel(rel))

@@ -223,6 +223,7 @@ class Library:
         self.attempted_at = 0.0
         self.retry_at = 0.0           # после временного обрыва SMB повторить через 30 с
         self.progress = 0
+        self.scan_complete = False
         self.meta_total = 0           # сколько файлов надо дочитать
         self.meta_done = 0
         # фаза 3: подробности (камера, размеры, GPS) для панели «Подробнее» -> в базу
@@ -485,10 +486,12 @@ class Library:
         from .storage import is_connection_error
         prev_state = self.state
         prev_meta = self.meta_total, self.meta_done
-        self.state, self.progress = "building", 0
+        self.scan_complete = False
+        self.progress, self.state = 0, "building"
         t0 = self.attempted_at = time.time()
         try:
             photos, folder_list = self._scan(storage.walk())
+            self.scan_complete = True
             if self.before_publish:
                 self.before_publish(photos)
             self._publish(photos, folder_list)

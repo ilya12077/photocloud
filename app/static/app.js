@@ -1259,6 +1259,14 @@ async function wake() {
   poll(1500);
 }
 
+function indexBanner(ix) {
+  const title = ix.v ? 'Обновляю список…' : 'Сканирую папки…';
+  if (ix.progress == null) return title;
+  const n = ix.progress.toLocaleString('ru');
+  if (!ix.total || ix.progress > ix.total) return `${title} найдено ${n}`;
+  return `${title} ${n} из ${ix.total_exact ? '' : '≈'}${ix.total.toLocaleString('ru')}`;
+}
+
 async function poll(delay) {
   stopPoll();
   if (delay) { st.pollTimer = setTimeout(() => poll(), delay); return; }
@@ -1284,7 +1292,7 @@ async function poll(delay) {
   } else if (s.pc === 'waking') {
     banner(`Компьютер просыпается… (ещё до ${s.wake_left} с)`); next = 2000;
   } else if (ix.state === 'building') {
-    banner(ix.v ? `Обновляю список… сохранённый индекс: ${ix.count.toLocaleString('ru')}` : `Сканирую папки… найдено ${ix.progress}`); next = 1500;
+    banner(indexBanner(ix)); next = 1000;
   } else if (ix.state === 'error') {
     // пересканировать может только админ; остальным — просто сообщение (сервер повторит сам)
     const admin = st.me && st.me.role === 'admin';
