@@ -2502,11 +2502,6 @@ window.addEventListener('resize', () => {
   }, 150);
 });
 
-// высота шапки (для плашки месяца)
-new ResizeObserver(() => {
-  document.documentElement.style.setProperty('--header-h', galleryHeader.offsetHeight + 'px');
-}).observe(galleryHeader);
-
 // ================================================================== просмотр
 
 const V = { i: -1, token: 0, pushed: false, loads: [], ctl: null };

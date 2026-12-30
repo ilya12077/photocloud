@@ -1,4 +1,4 @@
-:root { --bg:#111214; --surface:#1b1c1f; --fg:#ecebe8; --dim:#a1a3aa; --line:#2a2b2f; --accent:#e8a33d; --accent-fg:#111; --tile:#1f2023; --err:#ff6b5e; --header-h:57px; color-scheme:dark; }
+:root { --bg:#111214; --surface:#1b1c1f; --fg:#ecebe8; --dim:#a1a3aa; --line:#2a2b2f; --accent:#e8a33d; --accent-fg:#111; --tile:#1f2023; --err:#ff6b5e; color-scheme:dark; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); }
@@ -58,8 +58,15 @@ a { color: inherit; text-decoration: none; }
   border: 1px solid var(--line); background: var(--surface); cursor: pointer; font-size: 18px; line-height: 1; }
 .icon:hover, .txt:hover { border-color: var(--dim); }
 .txt { height: 36px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; font-size: 14px; }
-.banner-layer { position:absolute; inset:100% 0 auto; overflow:clip; pointer-events:none; }
-.banner { --tone:#ffc464; display:flex; align-items:center; gap:10px; margin:12px auto 18px;
+/* Лента не меняет высоту. Граница анимации — в свободном месте под месяцем. */
+.gallery-notices { padding-top:8px; position:absolute; inset:100% 0 auto; pointer-events:none; }
+.month-slot { display:grid; grid-template-rows:0fr; }
+.month-slot > div { min-height:0; overflow:hidden; }
+.month-slot:has(.pill:not([hidden])) { grid-template-rows:1fr; }
+.month-slot .pill[hidden] { display:block !important; visibility:hidden; }
+.banner-layer { display:flow-root; overflow:clip; }
+
+.banner { --tone:#ffc464; display:flex; align-items:center; gap:10px; margin:4px auto 18px;
   width:max-content; max-width:min(620px,100% - 24px); min-height:44px; padding:10px 16px;
   background:rgb(26 28 31 / 77%); -webkit-backdrop-filter:blur(7px); backdrop-filter:blur(7px);
   border:1px solid #ffffff24; border-radius:17px; box-shadow:0 4px 16px #0005,0 1px 3px #0003;
@@ -75,17 +82,19 @@ a { color: inherit; text-decoration: none; }
 .banner button { flex:none; min-height:38px; padding:0 12px; border-radius:11px; border:0;
   color:var(--tone); background:color-mix(in srgb,var(--tone) 14%,#10121499);
   cursor:pointer; font-size:13px; font-weight:600; }
-.banner.retracted, .banner[hidden] { transform:translateY(calc(-100% - 14px)); opacity:0;
+.banner.retracted, .banner[hidden] { transform:translateY(calc(-100% - 5px)); opacity:0;
   visibility:hidden; pointer-events:none; }
-.top:has(.banner:not([hidden],.retracted)) ~ .pill { visibility:hidden; }
+
 @media (max-width:350px) {
   .banner, .banner:has(button:not([hidden])) { font-size:13px; gap:7px; padding:8px 10px; }
   .banner button { padding:0 8px; font-size:12px; }
 }
 @media (prefers-reduced-motion:no-preference) {
+  .month-slot { transition:grid-template-rows .18s ease-out; }
+  .pill:not([hidden]) { animation:pcAppear .16s ease-out; }
   .banner { transition:transform .2s ease-out,opacity .18s,visibility .2s; transition-behavior:allow-discrete;
     transition-property:transform,opacity,visibility,display; }
-  @starting-style { .banner:not([hidden]) { transform:translateY(calc(-100% - 14px)); opacity:0; } }
+  @starting-style { .banner:not([hidden]) { transform:translateY(calc(-100% - 5px)); opacity:0; } }
   .banner[data-kind="busy"] svg { animation:bannerSpin 1s linear infinite; }
   @keyframes bannerSpin { to { transform:rotate(360deg); } }
 }
@@ -169,7 +178,7 @@ a { color: inherit; text-decoration: none; }
 .sel-act:disabled { opacity: .4; cursor: default; }
 .vbadge { position: absolute; left: calc(6px * var(--bs, 1)); bottom: calc(5px * var(--bs, 1)); color: #fff; font-size: calc(13px * var(--bs, 1)); text-shadow: 0 1px 3px #000a; pointer-events: none; }
 .empty { text-align: center; color: var(--dim); padding: 60px 16px; }
-.pill { position: fixed; top: calc(var(--header-h, 57px) + 10px); left: 50%; transform: translateX(-50%); z-index: 9;
+.pill { width:max-content; max-width:100%; margin:2px auto 8px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 5px 14px; font-size: 13px;
   font-weight: 600; box-shadow: 0 2px 10px #0002; pointer-events: none; }
 .scrub { position: fixed; top: 0; right: 0; bottom: 0; width: 0; z-index: 8; }

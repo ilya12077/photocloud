@@ -105,11 +105,27 @@ const assert=require('node:assert/strict');
  await phone.evaluate(()=>{busyBanner(indexBanner({v:1,progress:12346,total:44346}));scrollBy(0,-3);});
  await phone.waitForFunction(()=>scrollY===207);
  assert(await notice.isHidden());
+ assert(await phone.locator('#pill').isVisible());
  await phone.evaluate(()=>scrollBy(0,-50));
  await phone.waitForFunction(()=>getComputedStyle($('banner')).opacity==='1');
  assert.match(await notice.innerText(),/12.346/);
  assert.equal(await phone.evaluate(()=>gridTop()),gridY);
- assert.equal(await phone.evaluate(()=>getComputedStyle($('pill')).visibility),'hidden');
+ // Both notices share a stack. The animation is clipped in the gap below the month.
+ const checkGap=()=>phone.waitForFunction(()=>{
+   const date=$('pill').getBoundingClientRect(), tip=$('banner').getBoundingClientRect();
+   const edge=$('banner').parentElement.getBoundingClientRect().top;
+   return !$('pill').hidden && !$('banner').classList.contains('retracted') && date.height>0 && edge-date.bottom>=7 && tip.top>edge &&
+     getComputedStyle($('banner').parentElement).overflowY==='clip';
+ });
+ await checkGap();
+ await phone.evaluate(()=>scrollBy(0,40));
+ await phone.waitForFunction(()=>$('banner').classList.contains('retracted'));
+ await phone.evaluate(()=>scrollBy(0,-35));
+ await phone.waitForFunction(()=>getComputedStyle($('banner')).opacity==='1');
+ await checkGap();
+ await phone.waitForFunction(()=>$('pill').hidden);
+ await phone.waitForFunction(()=>$('banner').getBoundingClientRect().top-galleryHeader.getBoundingClientRect().bottom<=12);
+ assert.equal(await phone.evaluate(()=>gridTop()),gridY);
  await phone.evaluate(()=>scrollBy(0,80));
  await phone.waitForFunction(()=>$('banner').classList.contains('retracted'));
  await phone.evaluate(()=>banner('Ошибка', 'Повторить', ()=>false, true));

@@ -101,16 +101,19 @@
       </button>
       </span>
     </div>
-    <div class="banner-layer">
-      <div id="banner" class="banner" hidden>
-        <svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <g class="busy"><circle cx="12" cy="12" r="9" opacity=".25"/><path d="M12 3a9 9 0 0 1 9 9"/></g>
-          <g class="pc"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></g>
-          <g class="bad"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></g>
-          <g class="done"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></g>
-        </svg>
-        <span id="banner-text" role="status"></span>
-        <button id="banner-btn" type="button" hidden></button>
+    <div class="gallery-notices">
+      <div class="month-slot"><div><div id="pill" class="pill" hidden></div></div></div>
+      <div class="banner-layer">
+        <div id="banner" class="banner" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <g class="busy"><circle cx="12" cy="12" r="9" opacity=".25"/><path d="M12 3a9 9 0 0 1 9 9"/></g>
+            <g class="pc"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></g>
+            <g class="bad"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></g>
+            <g class="done"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></g>
+          </svg>
+          <span id="banner-text" role="status"></span>
+          <button id="banner-btn" type="button" hidden></button>
+        </div>
       </div>
     </div>
   </header>
@@ -128,7 +131,6 @@
   <div id="summary" class="summary"></div>
   <div id="grid" class="vgrid"></div>
   <p id="empty" class="empty" hidden></p>
-  <div id="pill" class="pill" hidden></div>
   <div id="scrub" class="scrub" hidden><div id="scrub-handle" class="scrub-handle"><span id="scrub-label"></span></div></div>
 </section>
 
