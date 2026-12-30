@@ -1222,18 +1222,20 @@ document.addEventListener('click', (e) => { if (!$('menu').hidden && !e.target.c
 function stopPoll() { clearTimeout(st.pollTimer); st.pollTimer = 0; }
 
 const DATE_IDLE_MS = 1200;
-let bannerT = 0, inGallery = false;
+let bannerT = 0;
 function showBanner() {
   const b = $('banner');
   clearTimeout(bannerT);
   b.classList.remove('retracted');
-  if (inGallery) {
-    // Дата успевает уйти вверх до сворачивания статуса.
-    bannerT = setTimeout(() => {
-      if (!b.querySelector(':focus-visible')) b.classList.add('retracted');
-    }, DATE_IDLE_MS + 600);
-  }
+  // Статус скрывается и над папками, где дата ещё не показана.
+  bannerT = setTimeout(() => {
+    if (!b.querySelector(':focus-visible')) b.classList.add('retracted');
+  }, DATE_IDLE_MS + 600);
 }
+
+$('banner').addEventListener('focusout', () => {
+  if (!$('banner').hidden) showBanner();
+});
 
 function banner(text, btnText, onClick, bad, kind = 'done') {
   const b = $('banner');
@@ -1763,7 +1765,6 @@ function draw(force, tiles) {
   // Обновление сетки без прокрутки не должно заново запускать таймеры.
   if (moved || full !== inGallery) {
     inGallery = full;
-    if (!$('banner').hidden) showBanner();
     pill(a, full);
   } else if (st.sort === 'name') {
     $('pill').classList.add('retracted');
@@ -1939,6 +1940,7 @@ window.addEventListener('pagehide', savePlace);
 document.addEventListener('visibilitychange', () => { if (document.hidden) savePlace(); });
 
 window.addEventListener('scroll', () => {
+  if (!$('banner').hidden) showBanner();
   if (!placeT) placeT = setTimeout(savePlace, 400);
   gridPrefetchSoon();
   if (rafPending) return; rafPending = true;
@@ -2361,7 +2363,7 @@ document.addEventListener('selectstart', (e) => { if (SEL.drag) e.preventDefault
 $('grid').addEventListener('contextmenu', (e) => { if (e.target.closest('.tile') && (SEL.on || SEL.press)) e.preventDefault(); });
 
 // плашка с текущим месяцем при прокрутке
-let pillT = 0;
+let pillT = 0, inGallery = false;
 function pill(rowIdx, full) {
   const date = $('pill');
   clearTimeout(pillT);
