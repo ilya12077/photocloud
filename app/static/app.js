@@ -1221,11 +1221,32 @@ document.addEventListener('click', (e) => { if (!$('menu').hidden && !e.target.c
 
 function stopPoll() { clearTimeout(st.pollTimer); st.pollTimer = 0; }
 
-function banner(text, btnText, onClick, bad) {
+// Порог считаем от последней точки разворота, чтобы мелкие движения не дёргали плашку.
+let bannerAnchor = 0;
+function scrollBanner() {
+  const b = $('banner');
+  if (b.hidden) return;
+  const y = clamp(window.scrollY, 0, maxScroll());
+  const tucked = b.classList.contains('retracted');
+  bannerAnchor = tucked ? Math.max(bannerAnchor, y) : Math.min(bannerAnchor, y);
+  if (y <= 1 || (tucked ? bannerAnchor - y >= 10 : y - bannerAnchor >= 18)) {
+    b.classList.toggle('retracted', y > 1 && !tucked && !b.querySelector(':focus-visible'));
+    bannerAnchor = y;
+  }
+}
+
+function banner(text, btnText, onClick, bad, kind = 'done') {
   const b = $('banner');
   if (!text) { b.hidden = true; return; }
+  if (bad) kind = 'bad';
+  // Новое сообщение показываем сразу. Обновление счётчика не меняет видимость.
+  if (b.hidden || b.dataset.kind !== kind || (kind !== 'busy' && $('banner-text').textContent !== text)) {
+    b.classList.remove('retracted');
+    bannerAnchor = window.scrollY;
+  }
+  b.dataset.kind = kind;
   b.hidden = false; b.classList.toggle('bad', !!bad);
-  $('banner-text').textContent = text;
+  if ($('banner-text').textContent !== text) $('banner-text').textContent = text;
   const btn = $('banner-btn');
   if (btnText) {
     btn.hidden = false; btn.textContent = btnText; btn.disabled = false;
@@ -1241,11 +1262,15 @@ function banner(text, btnText, onClick, bad) {
   } else btn.hidden = true;
 }
 
+function busyBanner(text, btnText, onClick) {
+  banner(text, btnText, onClick, false, 'busy');
+}
+
 async function wake() {
   if (wakePending || st.me?.can_wake === false) return false;
   wakePending = true;
   upPcStatus('waking');
-  banner('Отправляю команду пробуждения…');
+  busyBanner('Отправляю команду пробуждения…');
   try {
     const r = await api('/api/wake', { method: 'POST' });
     if (!r.ok) throw new Error();
@@ -1286,30 +1311,30 @@ async function poll(delay) {
     // сами не будим: включает только пользователь по кнопке
     // эскизы сетки хранятся на сервере — без ПК не открываются только фото и видео целиком
     banner((s.wake_failed ? 'Не удалось разбудить ПК' : 'Компьютер выключен') +
-      (ix.count ? ' · доступны сохранённые эскизы' : ''),
-      st.me && st.me.can_wake === false ? null : 'Разбудить ПК', wake, !!s.wake_failed);
+      (ix.count ? '\nЭскизы доступны' : ''),
+      st.me && st.me.can_wake === false ? null : 'Разбудить ПК', wake, !!s.wake_failed, 'pc');
     next = 10000;
   } else if (s.pc === 'waking') {
-    banner(`Компьютер просыпается… (ещё до ${s.wake_left} с)`); next = 2000;
+    busyBanner(`Компьютер просыпается… (ещё до ${s.wake_left} с)`); next = 2000;
   } else if (ix.state === 'building') {
-    banner(indexBanner(ix)); next = 1000;
+    busyBanner(indexBanner(ix)); next = 1000;
   } else if (ix.state === 'error') {
     // пересканировать может только админ; остальным — просто сообщение (сервер повторит сам)
     const admin = st.me && st.me.role === 'admin';
     banner('Не удалось прочитать папку на компьютере' + (admin ? ' (проверь доступ)' : ''), admin ? 'Повторить' : null, reindex, true); next = 15000;
   } else if (metaBusy) {
-    banner(`Читаю даты съёмки: ${ix.meta[0].toLocaleString('ru')} из ${ix.meta[1].toLocaleString('ru')}`); next = 3000;
+    busyBanner(`Читаю даты съёмки: ${ix.meta[0].toLocaleString('ru')} из ${ix.meta[1].toLocaleString('ru')}`); next = 3000;
   } else if (ix.info && ix.info[2] === 'running') {
     // фоновый сбор подробностей (камера, размеры, место) — админ может остановить
     const admin = st.me && st.me.role === 'admin';
-    banner(`Сбор метаданных из файлов (${ix.info[0].toLocaleString('ru')} из ${ix.info[1].toLocaleString('ru')})`,
+    busyBanner(`Сбор метаданных из файлов (${ix.info[0].toLocaleString('ru')} из ${ix.info[1].toLocaleString('ru')})`,
       admin ? 'Остановить' : null, stopInfo); next = 3000;
   } else if (st.newVersion && st.lib) {
     banner('Список файлов обновился', 'Показать', async () => { st.newVersion = null; banner(null); await loadLibrary(); });
   } else if (s.bg) {
     // фоновый подсчёт или проверка хешей (только админу) — читают файлы с ПК, эскизы медленнее
     const b = s.bg, sp = b.speed ? ` · ${formatBitrate(b.speed)}` + (b.eta ? ` · осталось ≈ ${leftTime(b.eta)}` : '') : '';
-    banner(`${b.kind === 'verify' ? 'Проверка хешей' : 'Считаю хеши для бэкапа'}: ${b.done.toLocaleString('ru')} из ${b.total.toLocaleString('ru')}${sp}`,
+    busyBanner(`${b.kind === 'verify' ? 'Проверка хешей' : 'Считаю хеши для бэкапа'}: ${b.done.toLocaleString('ru')} из ${b.total.toLocaleString('ru')}${sp}`,
       'Остановить', () => api(`/api/admin/backup/${b.kind === 'verify' ? 'verify' : 'hashes'}/stop`, { method: 'POST' }));
     next = 3000;
   } else banner(null);
@@ -1363,7 +1388,7 @@ async function loadLibrary(pre) {
   try { await loadLibraryInner(pre); } finally { st.libLoading = false; }
 }
 async function loadLibraryInner(pre) {
-  if (!st.lib) banner('Загружаю список файлов…');
+  if (!st.lib) busyBanner('Загружаю список файлов…');
   // cache:'no-cache' — браузер хранит копию и спрашивает сервер по ETag (304 = 0 байт)
   const r = pre || await api('/api/library' + HQ, { cache: 'no-cache' });
   if (!r.ok) return;
@@ -1666,8 +1691,9 @@ function rowOfIndex(idx) {
   return L.rows[ans] && L.rows[ans].h ? Math.min(ans + 1, L.rows.length - 1) : ans;
 }
 
+const galleryHeader = document.querySelector('.top');
 function topVisibleIndex() {
-  const y = window.scrollY - gridTop() + $('banner').offsetHeight + 60;
+  const y = window.scrollY - gridTop() + galleryHeader.offsetHeight;
   const ri = firstRowAt(Math.max(0, y));
   for (let k = ri; k < L.rows.length; k++) if (!L.rows[k].h && L.rows[k].end > L.rows[k].start) { return { i: L.rows[k].start, offset: L.rows[k].top - Math.max(0, y) }; }
   return null;
@@ -1675,7 +1701,7 @@ function topVisibleIndex() {
 
 function scrollToIndex(i, offset = 0) {
   const r = L.rows[rowOfIndex(i)]; if (!r) return;
-  window.scrollTo(0, gridTop() + r.top - offset - $('banner').offsetHeight - 60);
+  window.scrollTo(0, gridTop() + r.top - offset - galleryHeader.offsetHeight);
 }
 
 // Скрыли, сгруппировали, пометили — лента пересобирается, но экран остаётся на месте:
@@ -1689,7 +1715,7 @@ function keepPlace(skip) {
     if (skip && skip.has(ph[0])) continue;
     const r = L.rows[rowOfIndex(i)]; if (!r) return null;
     const top = gridTop() + r.top - window.scrollY;
-    if (top + r.height < $('banner').offsetHeight + 60) continue;   // строка уже ушла под шапку
+    if (top + r.height < galleryHeader.offsetHeight) continue;   // строка уже ушла под шапку
     return { id: ph[0], top };
   }
   return null;
@@ -1904,6 +1930,7 @@ window.addEventListener('pagehide', savePlace);
 document.addEventListener('visibilitychange', () => { if (document.hidden) savePlace(); });
 
 window.addEventListener('scroll', () => {
+  scrollBanner();
   if (!placeT) placeT = setTimeout(savePlace, 400);
   gridPrefetchSoon();
   if (rafPending) return; rafPending = true;
@@ -2048,7 +2075,7 @@ async function selDownload() {
       // Все клики внутри исходного нажатия: браузер может попросить разрешить
       // несколько скачиваний подряд, поэтому не используем setTimeout.
       for (const id of ids) clickDownload(origUrl([id], true), names.get(id));
-      banner('Скачивание ' + count(ids.length) + ' отдельно. Если браузер спросит — разреши несколько загрузок.');
+      busyBanner('Скачивание ' + count(ids.length) + ' отдельно. Если браузер спросит — разреши несколько загрузок.');
     } else {
       const response = await api('/api/download/prepare', { method: 'POST', body: { ids } });
       if (!response.ok) {
@@ -2058,7 +2085,7 @@ async function selDownload() {
       }
       const data = await response.json();
       clickDownload(data.url);
-      banner('Создаётся ZIP-архив из ' + count(data.count) + '. Загрузка начнётся автоматически.');
+      busyBanner('Создаётся ZIP-архив из ' + count(data.count) + '. Загрузка начнётся автоматически.');
     }
   } catch (_error) {
     banner('Не удалось начать скачивание', null, null, true);
@@ -2236,7 +2263,7 @@ function dragTo(cx, cy) {
 function autoScroll() {
   SEL.raf = 0;
   const d = SEL.drag; if (!d) return;
-  const top = $('banner').getBoundingClientRect().bottom || 60, zone = 70;
+  const top = galleryHeader.offsetHeight, zone = 70;
   let v = 0;
   if (d.cy < top + zone) v = -Math.ceil((top + zone - d.cy) / 4);
   else if (d.cy > innerHeight - zone) v = Math.ceil((d.cy - innerHeight + zone) / 4);
@@ -2339,7 +2366,7 @@ function pill(rowIdx) {
 
 const scrubH = 44;
 function scrubRange() {
-  const top = $('banner').getBoundingClientRect().bottom || 60, bottom = window.innerHeight - 8;
+  const top = galleryHeader.offsetHeight, bottom = window.innerHeight - 8;
   return { top, span: Math.max(1, bottom - top - scrubH) };
 }
 function maxScroll() { return Math.max(1, document.documentElement.scrollHeight - window.innerHeight); }
@@ -2477,8 +2504,8 @@ window.addEventListener('resize', () => {
 
 // высота шапки (для плашки месяца)
 new ResizeObserver(() => {
-  document.documentElement.style.setProperty('--header-h', document.querySelector('.top').offsetHeight + 'px');
-}).observe(document.querySelector('.top'));
+  document.documentElement.style.setProperty('--header-h', galleryHeader.offsetHeight + 'px');
+}).observe(galleryHeader);
 
 // ================================================================== просмотр
 
