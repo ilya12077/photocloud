@@ -146,11 +146,19 @@ const assert=require('node:assert/strict');
  for(const width of [320,360,390,430]){
    await phone.setViewportSize({width,height:740});
    assert(await phone.locator('#up-button').isHidden());
-   assert(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth &&
-     [...document.querySelectorAll('#phone-nav button,.tools .icon:not(#up-button)')].every(b=>{
-       const r=b.getBoundingClientRect();
-       return r.width>=48 && r.height>=48 && r.right<=innerWidth;
-     })), 'Mobile controls overflow at '+width);
+   const metrics=await phone.evaluate(()=>({
+     page:document.documentElement.scrollWidth, viewport:innerWidth,
+     controls:[...document.querySelectorAll('#phone-nav button,.tools .icon:not(#up-button)')].map(b=>{
+       const {left,right,width,height}=b.getBoundingClientRect();
+       return {id:b.id,left,right,width,height};
+     })
+   }));
+   const details=JSON.stringify(metrics);
+   assert(metrics.page<=metrics.viewport, 'Page overflow: '+details);
+   for(const b of metrics.controls){
+     assert(b.width>=48 && b.height>=48 && b.left>=0 && b.right<=metrics.viewport,
+       'Mobile control '+b.id+' at '+width+'px: '+details);
+   }
  }
  await phone.close();
  // Hold real viewer responses independently so sequential requests cannot pass.
